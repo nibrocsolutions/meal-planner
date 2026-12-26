@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +16,7 @@ from app.database import Base, SessionLocal, engine, get_db
 from app.models import Store
 from app.ntfy import NtfyError, publish
 from app.online import RecipeFetchError, import_recipe_from_url, search_online_recipes
+from app.recipe_scan import MAX_IMAGE_BYTES, RecipeScanError, extract_recipe_from_image
 from app.reminders import (
     create_custom,
     delete_custom,
@@ -43,6 +44,7 @@ from app.schemas import (
     StoreCheckIn,
     StoreIn,
     StoreUpdate,
+    VisionSettingsIn,
 )
 from app.seed import seed_if_empty
 from app.service import (
@@ -74,7 +76,14 @@ from app.service import (
     week_start_for,
     write_meal,
 )
-from app.settings_store import get_setting, ntfy_config, reminder_prefs, set_setting
+from app.settings_store import (
+    get_setting,
+    ntfy_config,
+    reminder_prefs,
+    set_setting,
+    vision_config,
+    vision_credentials,
+)
 from app.stores import check_store_search
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -137,6 +146,11 @@ async def validation_error(_: Request, exc: RequestValidationError) -> JSONRespo
 
 @app.exception_handler(RecipeFetchError)
 async def recipe_fetch_error(_: Request, exc: RecipeFetchError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
+@app.exception_handler(RecipeScanError)
+async def recipe_scan_error(_: Request, exc: RecipeScanError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
@@ -265,6 +279,17 @@ def api_import_recipe(payload: ImportUrl) -> dict:
     return import_recipe_from_url(payload.url)
 
 
+@app.post("/api/recipes/scrape-image")
+async def api_scrape_recipe_image(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict:
+    data = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise RecipeScanError("That image is too large. Use a photo under 15 MB.")
+    return extract_recipe_from_image(data, file.content_type, vision_credentials(db))
+
+
 @app.get("/api/recipes/{recipe_id}")
 def api_get_recipe(recipe_id: int, db: Session = Depends(get_db)) -> dict:
     return recipe_out(get_recipe(db, recipe_id))
@@ -357,6 +382,23 @@ def api_check_store(payload: StoreCheckIn, db: Session = Depends(get_db)) -> dic
         },
         payload.item_name,
     )
+
+
+@app.get("/api/admin/vision")
+def api_get_vision(db: Session = Depends(get_db)) -> dict:
+    return vision_config(db)
+
+
+@app.put("/api/admin/vision")
+def api_put_vision(payload: VisionSettingsIn, db: Session = Depends(get_db)) -> dict:
+    set_setting(db, "vision_api_base_url", payload.base_url)
+    set_setting(db, "vision_model", payload.model.strip())
+    if payload.clear_api_key:
+        set_setting(db, "vision_api_key", "")
+    elif payload.api_key:
+        set_setting(db, "vision_api_key", payload.api_key.strip())
+    db.commit()
+    return vision_config(db)
 
 
 @app.get("/api/admin/ntfy")
