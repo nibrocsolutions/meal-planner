@@ -1,0 +1,21 @@
+services:
+  meal-planner:
+    build: .
+    image: meal-planner:latest
+    container_name: meal-planner
+    ports:
+      - "${PORT:-8097}:8097"
+    volumes:
+      - meal-planner-data:/data
+    environment:
+      DATA_DIR: /data
+      PORT: "8097"
+      TZ: "${TZ:-America/New_York}"
+      TIMEZONE: "${TIMEZONE:-America/New_York}"
+      NTFY_SERVER_URL: "${NTFY_SERVER_URL:-https://ntfy.sh}"
+      NTFY_TOPIC: "${NTFY_TOPIC:-}"
+      NTFY_TOKEN: "${NTFY_TOKEN:-}"
+    restart: unless-stopped
+
+volumes:
+  meal-planner-data:
