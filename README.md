@@ -45,6 +45,7 @@ PORT=8097 docker compose up -d --build
 - Move, copy, or remove a dinner
 - Search TheMealDB from the Recipes tab or while picking a dinner
 - Paste a recipe page URL and import schema.org/Recipe JSON-LD
+- Add a custom recipe, or scan / upload a recipe photo (Photo Library or Take Photo on iPhone) to fill the New Recipe form
 - Save, edit, and delete recipes in the local library
 - Build a shopping list from the week's home-cooked dinners, with duplicate ingredients combined and grouped by aisle. Dinner Out nights add nothing to the list
 - Check items off, hide checked items, add extras such as paper towels, and copy the list
@@ -58,9 +59,11 @@ The first start seeds five starter recipes and the five grocery stores. The week
 
 ## Admin
 
-Open `/admin` from the discreet Admin button. That page holds ntfy settings and the store list, so the daily tabs stay focused on dinners, recipes, shopping, and reminders.
+Open `/admin` from the discreet Admin button. That page holds ntfy settings, optional recipe-photo vision settings, and the store list, so the daily tabs stay focused on dinners, recipes, shopping, and reminders.
 
-On Admin you can set the ntfy server URL, topic, optional token, timezone, and on/off switch, then tap **Send Test Notification**. You can also enable stores, edit a store search URL, or add another store.
+On Admin you can set the ntfy server URL, topic, optional token, timezone, and on/off switch, then tap **Send Test Notification**. You can also enable stores, edit a store search URL, add another store, or remove a store.
+
+Recipe photos are read with local Tesseract OCR, so scanning works on the Raspberry Pi with no API key. For handwritten cards or multi-column cookbook pages, Admin can optionally store an OpenAI-compatible vision base URL, model, and API key. Saved keys are never shown again; Admin only reports whether a key is set. If vision is not configured or the request fails, Meal Planner falls back to OCR.
 
 ## ntfy
 
@@ -110,6 +113,7 @@ pytest
 | GET, PATCH, DELETE | `/api/recipes/{id}` | One recipe |
 | GET | `/api/recipes/search?q=` | Online recipe search |
 | POST | `/api/recipes/import` | Import a recipe URL |
+| POST | `/api/recipes/scrape-image` | Read a recipe from an uploaded photo |
 | GET | `/api/shopping?start=&store_id=` | Shopping list, optional store filter |
 | PUT | `/api/shopping/check` | Check or uncheck an item |
 | POST | `/api/shopping/manual` | Add an extra item |
@@ -120,6 +124,7 @@ pytest
 | PATCH, DELETE | `/api/stores/{id}` | Change or remove a store |
 | POST | `/api/stores/check` | Honest store availability check |
 | GET, PUT | `/api/admin/ntfy` | ntfy settings |
+| GET, PUT | `/api/admin/vision` | Optional vision API settings for recipe photos |
 | POST | `/api/admin/ntfy/test` | Send a test notification |
 | GET | `/api/reminders` | Reminder prefs and custom reminders |
 | PUT | `/api/reminders/prefs` | Dinner and weekly reminder times |
@@ -138,12 +143,16 @@ pytest
 | `NTFY_TOPIC` | empty | Default topic |
 | `NTFY_TOKEN` | empty | Default Bearer token |
 | `TZ` / `TIMEZONE` | `America/New_York` | Default timezone |
+| `VISION_API_BASE_URL` | empty | Optional OpenAI-compatible vision API, such as `https://api.openai.com/v1` |
+| `VISION_API_KEY` | empty | Optional vision API key |
+| `VISION_MODEL` | empty | Optional vision model name |
 
 ## Notes
 
 - The schema stores `meal_type` on each planned meal and defaults to `dinner`, so breakfast, lunch, and snacks can be added later.
 - Dinner Out nights store `plan_kind=out` and do not add grocery items.
 - Online search uses TheMealDB and needs no API key.
+- New Recipe can scan a photo. The phone downscales large pictures before upload. Local OCR needs no key; Admin can add an optional vision API.
 - Store checks never invent stock. A blocked or JavaScript-only store page is reported as such.
 - The image is the multi-arch `python:3.12-slim` image, so it runs on a 64-bit Raspberry Pi and on a normal PC.
 

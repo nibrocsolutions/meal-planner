@@ -12,6 +12,7 @@ const state = {
   reminders: null,
   stores: [],
   ntfy: null,
+  vision: null,
   banner: "",
   bannerKind: "good",
 };
@@ -64,6 +65,35 @@ function showBanner(message, kind = "good") {
   state.banner = message;
   state.bannerKind = kind;
   render();
+}
+
+function confirmRemove() {
+  return new Promise((resolve) => {
+    document.getElementById("confirm-back")?.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "confirm-back";
+    wrap.className = "confirm-back";
+    wrap.innerHTML = `
+      <div class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-remove-text">
+        <p id="confirm-remove-text">Are you sure you want to remove this?</p>
+        <div class="actions">
+          <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
+          <button type="button" class="danger" id="confirm-remove">Remove</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+    const finish = (value) => {
+      wrap.remove();
+      resolve(value);
+    };
+    wrap.addEventListener("click", (event) => {
+      if (event.target.id === "confirm-back") finish(false);
+    });
+    document.getElementById("confirm-cancel").onclick = () => finish(false);
+    document.getElementById("confirm-remove").onclick = () => finish(true);
+    document.getElementById("confirm-cancel").focus();
+  });
 }
 
 function closeSheet() {
@@ -119,7 +149,60 @@ async function loadReminders() {
 
 async function loadAdmin() {
   state.ntfy = await api("/api/admin/ntfy");
+  state.vision = await api("/api/admin/vision");
   state.stores = await api("/api/stores");
+}
+
+async function apiUpload(path, file) {
+  const body = new FormData();
+  body.append("file", file, file.name || "recipe.jpg");
+  const response = await fetch(path, { method: "POST", body });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.detail || "Something went wrong.");
+  }
+  return data;
+}
+
+function loadHtmlImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("That photo could not be opened. Try a JPEG or PNG."));
+    };
+    image.src = url;
+  });
+}
+
+async function prepareRecipeImage(file) {
+  const image = await loadHtmlImage(file);
+  const maxEdge = 2000;
+  let width = image.naturalWidth || image.width;
+  let height = image.naturalHeight || image.height;
+  const longest = Math.max(width, height);
+  if (longest > maxEdge) {
+    const scale = maxEdge / longest;
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0, width, height);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+  if (!blob) throw new Error("Could not prepare that photo for upload.");
+  return new File([blob], "recipe.jpg", { type: "image/jpeg" });
+}
+
+function ingredientLines(ingredients) {
+  return (ingredients || []).map((item) => `${item.amount || ""} ${item.name || ""}`.trim()).join("\n");
 }
 
 function renderWeek() {
@@ -383,11 +466,15 @@ function renderAdmin() {
       <label class="field">Search URL template
         <input data-store-template="${store.id}" value="${escapeHtml(store.search_url_template)}">
       </label>
-      <button type="button" class="secondary" data-save-store="${store.id}">Save store</button>
+      <div class="actions">
+        <button type="button" class="secondary" data-save-store="${store.id}">Save store</button>
+        <button type="button" class="danger" data-del-store="${store.id}">Remove store</button>
+      </div>
     </article>
   `).join("");
+  const vision = state.vision || {};
   app.innerHTML = `
-    ${header("Admin", "ntfy phone alerts and the grocery stores you shop.")}
+    ${header("Admin", "ntfy phone alerts, recipe photo scanning, and the grocery stores you shop.")}
     <form id="ntfy-form" class="card stack">
       <h2>ntfy</h2>
       <label class="toggle">Enable phone reminders
@@ -407,6 +494,23 @@ function renderAdmin() {
       </label>
       <button class="primary" type="submit">Save ntfy settings</button>
       <button class="secondary" type="button" id="test-ntfy">Send Test Notification</button>
+    </form>
+    <form id="vision-form" class="card stack" style="margin-top:12px">
+      <h2>Recipe photo scanning</h2>
+      <p class="muted">Local OCR works with no API key. Optionally add an OpenAI-compatible vision endpoint for handwritten cards or cookbook pages.</p>
+      <label class="field">Vision API base URL
+        <input name="base_url" value="${escapeHtml(vision.base_url || "")}" placeholder="https://api.openai.com/v1">
+      </label>
+      <label class="field">Vision model
+        <input name="model" value="${escapeHtml(vision.model || "")}" placeholder="gpt-4o-mini">
+      </label>
+      <label class="field">Vision API key
+        <input name="api_key" type="password" placeholder="${vision.vision_api_key_set ? "Key saved — leave blank to keep it" : "Optional API key"}">
+      </label>
+      <label class="toggle">Clear saved API key
+        <input type="checkbox" name="clear_api_key">
+      </label>
+      <button class="primary" type="submit">Save vision settings</button>
     </form>
     <h2 style="margin:18px 0 10px">Grocery stores</h2>
     <div class="stack">${stores}</div>
@@ -459,7 +563,7 @@ function bind() {
     refresh();
   });
   document.getElementById("clear-week")?.addEventListener("click", async () => {
-    if (!confirm("Clear every dinner this week?")) return;
+    if (!(await confirmRemove())) return;
     await api(`/api/week?start=${state.weekStart}&meal_type=dinner`, { method: "DELETE" });
     await refresh();
   });
@@ -468,6 +572,7 @@ function bind() {
   });
   app.querySelectorAll("[data-remove]").forEach((button) => {
     button.addEventListener("click", async () => {
+      if (!(await confirmRemove())) return;
       await api(`/api/week/${button.dataset.remove}?meal_type=dinner`, { method: "DELETE" });
       await refresh();
     });
@@ -579,6 +684,7 @@ function bind() {
   });
   app.querySelectorAll("[data-del-manual]").forEach((button) => {
     button.addEventListener("click", async () => {
+      if (!(await confirmRemove())) return;
       state.shopping = await api(`/api/shopping/manual/${button.dataset.delManual}`, { method: "DELETE" });
       render();
     });
@@ -645,6 +751,7 @@ function bind() {
   });
   app.querySelectorAll("[data-del-spot]").forEach((button) => {
     button.addEventListener("click", async () => {
+      if (!(await confirmRemove())) return;
       await api(`/api/dinner-out/${button.dataset.delSpot}`, { method: "DELETE" });
       await refresh();
     });
@@ -701,6 +808,7 @@ function bind() {
   });
   app.querySelectorAll("[data-del-reminder]").forEach((button) => {
     button.addEventListener("click", async () => {
+      if (!(await confirmRemove())) return;
       await api(`/api/reminders/custom/${button.dataset.delReminder}`, { method: "DELETE" });
       await refresh();
     });
@@ -724,6 +832,24 @@ function bind() {
       showBanner(error.message, "bad");
     }
   });
+  document.getElementById("vision-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    try {
+      state.vision = await api("/api/admin/vision", {
+        method: "PUT",
+        body: JSON.stringify({
+          base_url: form.get("base_url") || "",
+          model: form.get("model") || "",
+          api_key: form.get("api_key") || null,
+          clear_api_key: form.get("clear_api_key") === "on",
+        }),
+      });
+      showBanner("Vision settings saved.");
+    } catch (error) {
+      showBanner(error.message, "bad");
+    }
+  });
   document.getElementById("test-ntfy")?.addEventListener("click", async () => {
     try {
       const result = await api("/api/admin/ntfy/test", { method: "POST" });
@@ -738,6 +864,18 @@ function bind() {
         method: "PATCH",
         body: JSON.stringify({ enabled: input.checked }),
       });
+    });
+  });
+  app.querySelectorAll("[data-del-store]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (!(await confirmRemove())) return;
+      try {
+        await api(`/api/stores/${button.dataset.delStore}`, { method: "DELETE" });
+        showBanner("Store removed.");
+        await refresh();
+      } catch (error) {
+        showBanner(error.message, "bad");
+      }
     });
   });
   app.querySelectorAll("[data-save-store]").forEach((button) => {
@@ -933,10 +1071,25 @@ function openMoveSheet(day) {
 }
 
 function openRecipeSheet(recipe) {
-  const ingredients = (recipe?.ingredients || []).map((item) => `${item.amount || ""} ${item.name}`.trim()).join("\n");
+  const ingredients = ingredientLines(recipe?.ingredients);
   openSheet(`
     <h2>${recipe ? "Edit recipe" : "New recipe"}</h2>
     <form id="recipe-form" class="stack">
+      ${recipe ? "" : `
+        <div class="scan-block">
+          <input class="visually-hidden" id="recipe-image" type="file" accept="image/*">
+          <button type="button" class="secondary" id="scan-recipe">Scan / Upload Recipe Image</button>
+          <div id="scan-status" class="scan-status" hidden>
+            <img id="scan-thumb" class="scan-thumb" alt="Recipe photo preview">
+            <p id="scan-message" class="muted">Reading recipe from image...</p>
+          </div>
+          <p id="scan-error" class="banner bad" hidden></p>
+          <details id="raw-text-wrap" hidden>
+            <summary>Raw extracted text</summary>
+            <pre id="raw-text" class="raw-text"></pre>
+          </details>
+        </div>
+      `}
       <label class="field">Title <input name="title" required value="${escapeHtml(recipe?.title || "")}"></label>
       <label class="field">Servings <input name="servings" value="${escapeHtml(recipe?.servings || "")}"></label>
       <label class="field">Ingredients, one per line
@@ -950,6 +1103,50 @@ function openRecipeSheet(recipe) {
     </form>
   `);
   document.getElementById("close-sheet").onclick = closeSheet;
+  const fileInput = document.getElementById("recipe-image");
+  document.getElementById("scan-recipe")?.addEventListener("click", () => fileInput?.click());
+  fileInput?.addEventListener("change", async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    const status = document.getElementById("scan-status");
+    const message = document.getElementById("scan-message");
+    const errorBox = document.getElementById("scan-error");
+    const thumb = document.getElementById("scan-thumb");
+    const rawWrap = document.getElementById("raw-text-wrap");
+    const rawText = document.getElementById("raw-text");
+    const scanButton = document.getElementById("scan-recipe");
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+    status.hidden = false;
+    message.textContent = "Reading recipe from image...";
+    scanButton.disabled = true;
+    try {
+      const prepared = await prepareRecipeImage(file);
+      thumb.src = URL.createObjectURL(prepared);
+      const result = await apiUpload("/api/recipes/scrape-image", prepared);
+      const form = document.getElementById("recipe-form");
+      if (result.title) form.title.value = result.title;
+      if (result.servings) form.servings.value = result.servings;
+      if (result.ingredients?.length) form.ingredients.value = ingredientLines(result.ingredients);
+      if (result.instructions) form.instructions.value = result.instructions;
+      const notes = [result.notes, result.prep_time && !(result.notes || "").toLowerCase().includes("prep time") ? `Prep time: ${result.prep_time}` : ""]
+        .filter(Boolean)
+        .join("\n");
+      if (notes) form.notes.value = notes;
+      if (result.raw_text) {
+        rawText.textContent = result.raw_text;
+        rawWrap.hidden = false;
+      }
+      message.textContent = result.method === "vision" ? "Recipe read with vision. Review and edit before saving." : "Recipe read from the photo. Review and edit before saving.";
+    } catch (error) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message || "No readable text was found in that image.";
+      message.textContent = "Could not read a recipe from that photo.";
+    } finally {
+      scanButton.disabled = false;
+      fileInput.value = "";
+    }
+  });
   document.getElementById("recipe-form").onsubmit = async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
@@ -970,6 +1167,7 @@ function openRecipeSheet(recipe) {
     await refresh();
   };
   document.getElementById("delete-recipe")?.addEventListener("click", async () => {
+    if (!(await confirmRemove())) return;
     await api(`/api/recipes/${recipe.id}`, { method: "DELETE" });
     closeSheet();
     await refresh();
