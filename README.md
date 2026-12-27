@@ -48,7 +48,7 @@ PORT=8097 docker compose up -d --build
 - Add a custom recipe, or scan / upload a recipe photo (Photo Library or Take Photo on iPhone) to fill the New Recipe form
 - Save, edit, and delete recipes in the local library
 - Build a shopping list from the week's home-cooked dinners, with duplicate ingredients combined and grouped by aisle. Dinner Out nights add nothing to the list
-- Check items off, hide checked items, add extras such as paper towels, talk to add extras, and copy the list
+- Check items off, hide checked items, add extras such as paper towels, talk to add extras, and copy the list. Say a store name to assign those extras, such as “add honey, sauce, and syrup as items from Costco.”
 - Assign a shopping item to Harris Teeter, Whole Foods, Trader Joe's, Aldi, Publix, or Costco, then filter or group by store
 - Open a one-tap store search for the cleaned ingredient name, such as `chicken breast`
 - Ask the app to check a store. If the store blocks automated checks or does not publish stock, the app says so and keeps the search link
@@ -153,7 +153,7 @@ pytest
 - Dinner Out nights store `plan_kind=out` and do not add grocery items.
 - Online search uses TheMealDB and needs no API key.
 - New Recipe can scan a photo. The phone downscales large pictures before upload. Local OCR needs no key; Admin can add an optional vision API.
-- Shopping List has **Talk to add items**, which uses the phone microphone and browser speech recognition. That needs HTTPS or localhost, plus microphone permission.
+- Shopping List has **Talk to add items**, which uses the phone microphone and browser speech recognition. That needs HTTPS or localhost, plus microphone permission. You can name a store in the same sentence, and each spoken item is assigned to that store.
 - Store checks never invent stock. A blocked or JavaScript-only store page is reported as such.
 - The image is the multi-arch `python:3.12-slim` image, so it runs on a 64-bit Raspberry Pi and on a normal PC.
 

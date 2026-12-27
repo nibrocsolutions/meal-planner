@@ -127,6 +127,7 @@ class ImportUrl(BaseModel):
 class ManualItemIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     week_start: date | None = None
+    store_id: int | None = None
 
 
 class CheckIn(BaseModel):

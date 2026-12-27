@@ -323,7 +323,7 @@ def api_check_item(payload: CheckIn, db: Session = Depends(get_db)) -> dict:
 
 @app.post("/api/shopping/manual")
 def api_add_manual(payload: ManualItemIn, db: Session = Depends(get_db)) -> dict:
-    return add_manual_item(db, payload.week_start or date.today(), payload.name)
+    return add_manual_item(db, payload.week_start or date.today(), payload.name, payload.store_id)
 
 
 @app.delete("/api/shopping/manual/{item_id}")
