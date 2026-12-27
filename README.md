@@ -49,13 +49,13 @@ PORT=8097 docker compose up -d --build
 - Save, edit, and delete recipes in the local library
 - Build a shopping list from the week's home-cooked dinners, with duplicate ingredients combined and grouped by aisle. Dinner Out nights add nothing to the list
 - Check items off, hide checked items, add extras such as paper towels, talk to add extras, and copy the list
-- Assign a shopping item to Harris Teeter, Whole Foods, Trader Joe's, Aldi, or Publix, then filter or group by store
+- Assign a shopping item to Harris Teeter, Whole Foods, Trader Joe's, Aldi, Publix, or Costco, then filter or group by store
 - Open a one-tap store search for the cleaned ingredient name, such as `chicken breast`
 - Ask the app to check a store. If the store blocks automated checks or does not publish stock, the app says so and keeps the search link
 - Turn on dinner, weekly, and custom phone reminders
 - Send the unchecked shopping list to your phone in one tap
 
-The first start seeds five starter recipes and the five grocery stores. The week itself stays blank. Anyone who can open the page can change the plan. Meal Planner is meant for a trusted home network.
+The first start seeds five starter recipes and the six grocery stores. An existing database picks up newly seeded stores such as Costco on the next start. The week itself stays blank. Anyone who can open the page can change the plan. Meal Planner is meant for a trusted home network.
 
 ## Admin
 
