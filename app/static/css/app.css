@@ -114,9 +114,25 @@ h2 { font-size: 18px; margin: 0; }
 }
 
 .banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
   border-radius: 14px;
   padding: 10px 12px;
   margin: 0 0 12px;
+}
+.banner-close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: -6px -6px -6px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 24px;
+  line-height: 1;
+  font-weight: 700;
 }
 .banner.bad { background: #fde8e4; color: #8a1c12; }
 .banner.good { background: #e5f6ea; color: #145c32; }

@@ -35,6 +35,7 @@ let groceryCommitTimer = null;
 let groceryRestartTimer = null;
 let groceryWantListen = false;
 let groceryTranscript = "";
+let groceryInterim = "";
 let groceryListenDeadline = 0;
 let groceryRestartCount = 0;
 let groceryFinishing = false;
@@ -94,6 +95,11 @@ function showBanner(message, kind = "good") {
   render();
 }
 
+function dismissBanner() {
+  state.banner = "";
+  render();
+}
+
 function confirmRemove() {
   return new Promise((resolve) => {
     document.getElementById("confirm-back")?.remove();
@@ -142,7 +148,7 @@ function header(title, lede) {
     </div>
     <h1>${title}</h1>
     ${lede ? `<p class="lede">${lede}</p>` : ""}
-    ${state.banner ? `<p class="banner ${state.bannerKind}">${escapeHtml(state.banner)}</p>` : ""}
+    ${state.banner ? `<div class="banner ${state.bannerKind}"><span>${escapeHtml(state.banner)}</span><button type="button" class="banner-close" id="banner-close" aria-label="Dismiss message">×</button></div>` : ""}
   `;
 }
 
@@ -254,25 +260,52 @@ function spokenStoreList(stores) {
     .sort((a, b) => normalizeStoreName(b.name).length - normalizeStoreName(a.name).length);
 }
 
+function storeSpeechNeedles(store) {
+  const base = normalizeStoreName(store?.name);
+  const aliases = {
+    costco: ["cost co", "costcos", "cost co s"],
+    "trader joes": ["trader joe", "trader joes"],
+    "harris teeter": ["harris teeters", "harris teeter s"],
+    "whole foods": ["whole food", "wholefoods"],
+  };
+  const needles = [base, store?.name, ...(aliases[base] || [])]
+    .map((value) => String(value || "").trim())
+    .filter(Boolean);
+  return [...new Set(needles)].sort((a, b) => b.length - a.length);
+}
+
 function matchSpokenStore(text, stores) {
   const haystack = normalizeStoreName(text);
   if (!haystack) return null;
   for (const store of spokenStoreList(stores)) {
-    const needle = normalizeStoreName(store.name);
-    if (!needle) continue;
-    const pattern = new RegExp(`(?:^|\\s)(?:from|at|for|to)\\s+(?:the\\s+)?${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+store)?$`);
-    if (pattern.test(haystack) || haystack === needle) return store;
+    for (const needle of storeSpeechNeedles(store)) {
+      const spokenNeedle = normalizeStoreName(needle);
+      if (!spokenNeedle) continue;
+      const escaped = spokenNeedle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const withPreposition = new RegExp(`(?:^|\\s)(?:from|at|for|to)\\s+(?:the\\s+)?${escaped}(?:\\s+store)?(?:\\s|$)`);
+      const atEnd = new RegExp(`(?:^|\\s)${escaped}(?:\\s+store)?$`);
+      if (withPreposition.test(haystack) || (haystack !== spokenNeedle && atEnd.test(haystack))) return store;
+    }
   }
   return null;
 }
 
 function stripSpokenStorePhrase(text, store) {
   if (!store) return text;
-  const needle = normalizeStoreName(store.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return String(text || "")
-    .replace(new RegExp(`\\s+(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${store.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+store)?\\s*$`, "i"), "")
-    .replace(new RegExp(`\\s+(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${needle}(?:\\s+store)?\\s*$`, "i"), "")
-    .trim();
+  let cleaned = String(text || "").replace(/\s+(please|thanks|thank you|today)\s*$/i, "");
+  for (const needle of storeSpeechNeedles(store)) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    cleaned = cleaned
+      .replace(new RegExp(`(?:^|\\s)(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${escaped}(?:\\s+store)?`, "ig"), " ")
+      .replace(new RegExp(`(?:^|\\s)(?:the\\s+)?${escaped}(?:\\s+store)?\\s*$`, "ig"), " ");
+  }
+  const rawName = String(store.name || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (rawName) {
+    cleaned = cleaned
+      .replace(new RegExp(`(?:^|\\s)(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${rawName}(?:\\s+store)?`, "ig"), " ")
+      .replace(new RegExp(`(?:^|\\s)(?:the\\s+)?${rawName}(?:\\s+store)?\\s*$`, "ig"), " ");
+  }
+  return cleaned.replace(/\s+/g, " ").trim();
 }
 
 function parseSpokenGroceryItems(transcript, stores) {
@@ -318,16 +351,32 @@ function setSpeechStatus(message) {
   }
 }
 
+function shoppingStores() {
+  if (state.shopping?.stores?.length) return state.shopping.stores;
+  if (state.stores?.length) return state.stores;
+  return [];
+}
+
+async function ensureShoppingStores() {
+  if (shoppingStores().length) return shoppingStores();
+  state.stores = await api("/api/stores");
+  return state.stores || [];
+}
+
 async function addSpokenGroceryItems(transcript) {
   if (!state.shopping?.start) {
     state.shopping = await api(`/api/shopping?start=${state.weekStart || ""}&meal_type=dinner`);
   }
-  const parsed = parseSpokenGroceryRequest(transcript, state.shopping?.stores || state.stores);
+  const stores = await ensureShoppingStores();
+  const parsed = parseSpokenGroceryRequest(transcript, stores);
   const names = parsed.items;
   if (!names.length) {
     throw new Error("I didn't catch an item name. Tap Talk to add items and try again.");
   }
-  const storeId = parsed.store?.id || null;
+  const store = parsed.store
+    ? stores.find((row) => row.id === parsed.store.id || normalizeStoreName(row.name) === normalizeStoreName(parsed.store.name)) || parsed.store
+    : null;
+  const storeId = store?.id || null;
   const weekStart = state.shopping.start;
   try {
     state.shopping = await api("/api/shopping/manual-batch", {
@@ -343,10 +392,20 @@ async function addSpokenGroceryItems(transcript) {
       });
     }
   }
+  if (storeId) {
+    const wanted = new Set(names.map((name) => name.toLowerCase()));
+    const pending = (state.shopping.items || []).filter((item) => item.manual && wanted.has(String(item.name || "").toLowerCase()) && Number(item.store_id) !== Number(storeId));
+    for (const item of pending) {
+      state.shopping = await api("/api/shopping/assign", {
+        method: "PUT",
+        body: JSON.stringify({ week_start: weekStart, item_key: item.key, store_id: storeId }),
+      });
+    }
+  }
   state.listening = false;
   state.speechStatus = "";
   const added = names.length === 1 ? `Added ${names[0]}` : `Added ${names.join(", ")}`;
-  showBanner(parsed.store ? `${added} to ${parsed.store.name}.` : `${added}.`);
+  showBanner(store ? `${added} to ${store.name}.` : `${added}.`);
 }
 
 function updateTalkButton() {
@@ -400,26 +459,33 @@ function finishGroceryTalk(errorMessage) {
   groceryFinishing = true;
   groceryWantListen = false;
   state.listening = false;
+  state.speechStatus = "";
   clearGroceryTalkTimer();
   clearGroceryCommitTimer();
   clearGroceryRestartTimer();
   disposeGroceryRecognition();
   updateTalkButton();
-  const transcript = groceryTranscript.trim();
+  setSpeechStatus("");
+  const transcript = heardGroceryTranscript();
   groceryTranscript = "";
+  groceryInterim = "";
   groceryFinishing = false;
   if (!transcript) {
     if (errorMessage) showBanner(errorMessage, "bad");
-    else setSpeechStatus("");
+    else showBanner("I didn't hear anything. Tap Talk to add items and try again.", "bad");
     return;
   }
   addSpokenGroceryItems(transcript).catch((error) => showBanner(error.message, "bad"));
 }
 
+function heardGroceryTranscript() {
+  return `${groceryTranscript} ${groceryInterim}`.replace(/\s+/g, " ").trim();
+}
+
 function scheduleGroceryCommit() {
   clearGroceryCommitTimer();
   groceryCommitTimer = setTimeout(() => {
-    if (!groceryTranscript.trim()) return;
+    if (!heardGroceryTranscript()) return;
     groceryWantListen = false;
     try {
       groceryRecognition?.stop();
@@ -428,7 +494,7 @@ function scheduleGroceryCommit() {
       return;
     }
     setTimeout(() => {
-      if (!groceryFinishing && groceryTranscript.trim()) finishGroceryTalk();
+      if (!groceryFinishing && heardGroceryTranscript()) finishGroceryTalk();
     }, 500);
   }, GROCERY_COMMIT_PAUSE_MS);
 }
@@ -453,7 +519,7 @@ function startGroceryRecognitionSession() {
 function restartGroceryTalk() {
   if (!groceryWantListen) return;
   if (Date.now() >= groceryListenDeadline || groceryRestartCount >= 8) {
-    finishGroceryTalk(groceryTranscript ? "" : "I didn't hear anything. Tap Talk to add items and try again.");
+    finishGroceryTalk(heardGroceryTranscript() ? "" : "I didn't hear anything. Tap Talk to add items and try again.");
     return;
   }
   groceryRestartCount += 1;
@@ -482,8 +548,10 @@ function ensureGroceryRecognition() {
       if (event.results[i].isFinal) groceryTranscript = `${groceryTranscript} ${piece}`.trim();
       else interim += piece;
     }
-    setSpeechStatus(groceryTranscript || interim || "Listening… speak now. Tap to stop.");
-    if (groceryTranscript) scheduleGroceryCommit();
+    groceryInterim = interim;
+    const heard = heardGroceryTranscript();
+    setSpeechStatus(heard || "Listening… speak now. Tap to stop.");
+    if (heard) scheduleGroceryCommit();
   };
   recognition.onerror = (event) => {
     const code = event.error || "";
@@ -497,7 +565,7 @@ function ensureGroceryRecognition() {
   };
   recognition.onend = () => {
     if (groceryFinishing) return;
-    if (groceryTranscript.trim()) {
+    if (heardGroceryTranscript()) {
       finishGroceryTalk();
       return;
     }
@@ -528,10 +596,12 @@ function stopGroceryTalk() {
 }
 
 function startGroceryTalk() {
-  if (state.listening) {
+  if (state.listening && groceryRecognition) {
     stopGroceryTalk();
     return;
   }
+  state.listening = false;
+  groceryWantListen = false;
   disposeGroceryRecognition();
   if (!window.isSecureContext) {
     showBanner("Talk to add needs HTTPS or localhost so the phone can use the microphone.", "bad");
@@ -543,6 +613,7 @@ function startGroceryTalk() {
   }
   groceryWantListen = true;
   groceryTranscript = "";
+  groceryInterim = "";
   groceryRestartCount = 0;
   groceryListenDeadline = Date.now() + GROCERY_LISTEN_MS;
   groceryFinishing = false;
@@ -559,6 +630,7 @@ function startGroceryTalk() {
     groceryWantListen = false;
     state.listening = false;
     updateTalkButton();
+    setSpeechStatus("");
     showBanner("Could not start talk to add. Tap the button and try again.", "bad");
   }
 }
@@ -661,7 +733,7 @@ function renderShopping() {
 function shopItemHtml(item) {
   const stores = (state.shopping?.stores || []);
   const options = [`<option value="">Unassigned</option>`]
-    .concat(stores.map((store) => `<option value="${store.id}"${item.store_id === store.id ? " selected" : ""}>${escapeHtml(store.name)}</option>`))
+    .concat(stores.map((store) => `<option value="${store.id}"${Number(item.store_id) === Number(store.id) ? " selected" : ""}>${escapeHtml(store.name)}</option>`))
     .join("");
   const links = (item.store_links || []).map((link) =>
     `<a href="${escapeHtml(link.url)}" target="_blank" rel="noopener">${escapeHtml(link.name)}</a>`
@@ -899,6 +971,7 @@ function render() {
 }
 
 function bind() {
+  document.getElementById("banner-close")?.addEventListener("click", () => dismissBanner());
   document.getElementById("admin-btn")?.addEventListener("click", () => {
     if (state.admin) {
       history.pushState({}, "", "/");
@@ -1046,8 +1119,17 @@ function bind() {
   app.querySelectorAll("[data-del-manual]").forEach((button) => {
     button.addEventListener("click", async () => {
       if (!(await confirmRemove())) return;
-      state.shopping = await api(`/api/shopping/manual/${button.dataset.delManual}`, { method: "DELETE" });
-      render();
+      try {
+        state.shopping = await api(`/api/shopping/manual/${button.dataset.delManual}`, { method: "DELETE" });
+        state.listening = false;
+        groceryWantListen = false;
+        groceryTranscript = "";
+        groceryInterim = "";
+        disposeGroceryRecognition();
+        render();
+      } catch (error) {
+        showBanner(error.message, "bad");
+      }
     });
   });
   document.getElementById("search-form")?.addEventListener("submit", async (event) => {
