@@ -77,6 +77,9 @@ def test_shopping_list_has_talk_to_add_button():
     assert "webkitSpeechRecognition" in js
     assert "SpeechRecognition" in js
     assert "/api/shopping/manual" in js
-    assert "resetGroceryTalk" in js
+    assert "continuous = true" in js
+    assert "restartGroceryTalk" in js
+    assert "Listening… speak now. Tap to stop." in js
+    assert "onspeechend" not in js
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "Talk to add items" in readme
