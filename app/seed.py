@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Recipe, RecipeIngredient, Store
+from app.settings_store import get_setting, set_setting
 from app.stores import SEEDED_STORES
 
 STARTER_RECIPES = (
@@ -78,10 +79,28 @@ STARTER_RECIPES = (
 )
 
 
+def ensure_seeded_stores(db: Session) -> None:
+    """Add newly seeded stores to existing databases without restoring stores the user removed."""
+    existing = {store.slug for store in db.scalars(select(Store)).all()}
+    remembered = {slug for slug in get_setting(db, "seeded_store_slugs").split(",") if slug}
+    for item in SEEDED_STORES:
+        slug = item["slug"]
+        if slug in existing:
+            remembered.add(slug)
+            continue
+        if slug in remembered:
+            continue
+        db.add(Store(**item, enabled=True))
+        remembered.add(slug)
+    set_setting(db, "seeded_store_slugs", ",".join(sorted(remembered)))
+
+
 def seed_if_empty(db: Session) -> None:
     if db.scalar(select(Store.id).limit(1)) is None:
         for item in SEEDED_STORES:
             db.add(Store(**item, enabled=True))
+        db.flush()
+    ensure_seeded_stores(db)
     if db.scalar(select(Recipe.id).limit(1)) is None:
         for recipe in STARTER_RECIPES:
             row = Recipe(

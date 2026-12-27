@@ -41,6 +41,12 @@ SEEDED_STORES = (
         "search_url_template": "https://www.publix.com/search?searchTerm={query}&srt=products",
         "sort_order": 5,
     },
+    {
+        "slug": "costco",
+        "name": "Costco",
+        "search_url_template": "https://www.costco.com/s?keyword={query}",
+        "sort_order": 6,
+    },
 )
 
 

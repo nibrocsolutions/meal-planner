@@ -219,7 +219,7 @@ def test_shopping_list_aggregation_checkoff_and_manual(client):
 def test_stores_seed_search_links_assign_and_filter(client):
     stores = client.get("/api/stores").json()
     names = [store["name"] for store in stores]
-    assert names == ["Harris Teeter", "Whole Foods", "Trader Joe's", "Aldi", "Publix"]
+    assert names == ["Harris Teeter", "Whole Foods", "Trader Joe's", "Aldi", "Publix", "Costco"]
     assert all("{query}" in store["search_url_template"] for store in stores)
 
     start = monday()
@@ -243,6 +243,7 @@ def test_stores_seed_search_links_assign_and_filter(client):
     assert "traderjoes.com/home/search?q=chicken+breast" in urls["Trader Joe's"]
     assert "aldi.us/store/aldi/s?k=chicken+breast" in urls["Aldi"]
     assert "publix.com/search?searchTerm=chicken+breast" in urls["Publix"]
+    assert "costco.com/s?keyword=chicken+breast" in urls["Costco"]
 
     aldi = next(store for store in stores if store["name"] == "Aldi")
     assigned = client.put(
@@ -268,6 +269,41 @@ def test_stores_seed_search_links_assign_and_filter(client):
         },
     )
     assert created.status_code == 201
+
+
+def test_existing_database_gains_costco_without_restoring_removed_stores(client):
+    from app.database import SessionLocal
+    from app.models import Store
+    from app.seed import seed_if_empty
+    from sqlalchemy import select
+
+    stores = client.get("/api/stores").json()
+    costco = next(store for store in stores if store["name"] == "Costco")
+    deleted = client.delete(f"/api/stores/{costco['id']}")
+    assert deleted.status_code == 204
+
+    db = SessionLocal()
+    try:
+        seed_if_empty(db)
+        names = [store.name for store in db.scalars(select(Store).order_by(Store.sort_order)).all()]
+    finally:
+        db.close()
+    assert "Costco" not in names
+
+    db = SessionLocal()
+    try:
+        costco_row = db.scalar(select(Store).where(Store.slug == "publix"))
+        assert costco_row is not None
+        # Simulate an older database that never received Costco or the seed marker.
+        from app.settings_store import set_setting
+
+        set_setting(db, "seeded_store_slugs", "harris-teeter,whole-foods,trader-joes,aldi,publix")
+        db.commit()
+        seed_if_empty(db)
+        names = [store.name for store in db.scalars(select(Store).order_by(Store.sort_order)).all()]
+    finally:
+        db.close()
+    assert names[-1] == "Costco"
 
 
 def test_dinner_out_spots_and_night_add_no_shopping_items(client):
