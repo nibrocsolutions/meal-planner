@@ -30,6 +30,8 @@ const COMPOUND_AND_ITEMS = [
 ];
 
 let groceryRecognition = null;
+let groceryTalkTimer = null;
+let groceryTalkGeneration = 0;
 
 const app = document.getElementById("app");
 const overlay = document.getElementById("overlay");
@@ -223,12 +225,57 @@ function speechRecognitionCtor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 }
 
-function parseSpokenGroceryItems(transcript) {
+function normalizeStoreName(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function spokenStoreList(stores) {
+  const fallback = typeof state !== "undefined" ? (state.shopping?.stores || state.stores || []) : [];
+  const list = stores || fallback;
+  return list
+    .filter((store) => store && store.name)
+    .slice()
+    .sort((a, b) => normalizeStoreName(b.name).length - normalizeStoreName(a.name).length);
+}
+
+function matchSpokenStore(text, stores) {
+  const haystack = normalizeStoreName(text);
+  if (!haystack) return null;
+  for (const store of spokenStoreList(stores)) {
+    const needle = normalizeStoreName(store.name);
+    if (!needle) continue;
+    const pattern = new RegExp(`(?:^|\\s)(?:from|at|for|to)\\s+(?:the\\s+)?${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+store)?$`);
+    if (pattern.test(haystack) || haystack === needle) return store;
+  }
+  return null;
+}
+
+function stripSpokenStorePhrase(text, store) {
+  if (!store) return text;
+  const needle = normalizeStoreName(store.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return String(text || "")
+    .replace(new RegExp(`\\s+(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${store.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+store)?\\s*$`, "i"), "")
+    .replace(new RegExp(`\\s+(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${needle}(?:\\s+store)?\\s*$`, "i"), "")
+    .trim();
+}
+
+function parseSpokenGroceryItems(transcript, stores) {
+  return parseSpokenGroceryRequest(transcript, stores).items;
+}
+
+function parseSpokenGroceryRequest(transcript, stores) {
   let text = String(transcript || "").replace(/\s+/g, " ").trim();
-  if (!text) return [];
+  if (!text) return { items: [], store: null };
   text = text.replace(/^(please\s+)?(can you\s+)?(add|get|buy|grab|pick up)\s+/i, "");
   text = text.replace(/\s+to (the )?(grocery |shopping )?list\.?$/i, "");
   text = text.replace(/[.?!]+$/g, "").trim();
+  const store = matchSpokenStore(text, stores);
+  if (store) text = stripSpokenStorePhrase(text, store);
+  text = text.replace(/\s+as\s+items?$/i, "").trim();
   COMPOUND_AND_ITEMS.forEach((phrase, index) => {
     const token = `__compound_${index}__`;
     const pattern = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
@@ -237,16 +284,17 @@ function parseSpokenGroceryItems(transcript) {
   const parts = text
     .split(/\s*(?:,|;|\n|\bthen\b|\balso\b|\bplus\b|\band\b)\s*/i)
     .map((part) => part.replace(/__compound_(\d+)__/gi, (_, index) => COMPOUND_AND_ITEMS[Number(index)] || "").trim())
-    .map((part) => part.replace(/^and\s+/i, "").trim())
+    .map((part) => part.replace(/^and\s+/i, "").replace(/\s+as\s+items?$/i, "").trim())
     .filter(Boolean)
     .map((part) => part.slice(0, 200));
   const seen = new Set();
-  return parts.filter((name) => {
+  const items = parts.filter((name) => {
     const key = name.toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+  return { items, store };
 }
 
 function setSpeechStatus(message) {
@@ -259,36 +307,83 @@ function setSpeechStatus(message) {
 }
 
 async function addSpokenGroceryItems(transcript) {
-  const names = parseSpokenGroceryItems(transcript);
+  const parsed = parseSpokenGroceryRequest(transcript, state.shopping?.stores || state.stores);
+  const names = parsed.items;
   if (!names.length) {
     throw new Error("I didn't catch an item name. Tap Talk to add items and try again.");
   }
+  const storeId = parsed.store?.id || null;
   for (const name of names) {
     state.shopping = await api("/api/shopping/manual", {
       method: "POST",
-      body: JSON.stringify({ name, week_start: state.shopping.start }),
+      body: JSON.stringify({ name, week_start: state.shopping.start, store_id: storeId }),
     });
   }
   state.listening = false;
   state.speechStatus = "";
-  showBanner(names.length === 1 ? `Added ${names[0]}.` : `Added ${names.join(", ")}.`);
+  const added = names.length === 1 ? `Added ${names[0]}` : `Added ${names.join(", ")}`;
+  showBanner(parsed.store ? `${added} to ${parsed.store.name}.` : `${added}.`);
+}
+
+function updateTalkButton() {
+  const button = document.getElementById("talk-add");
+  if (!button) return;
+  button.textContent = state.listening ? "Listening… tap to stop" : "Talk to add items";
+  button.classList.toggle("listening", state.listening);
+}
+
+function clearGroceryTalkTimer() {
+  if (groceryTalkTimer) {
+    clearTimeout(groceryTalkTimer);
+    groceryTalkTimer = null;
+  }
+}
+
+function releaseGroceryRecognition(recognition) {
+  if (!recognition) return;
+  recognition.onresult = null;
+  recognition.onerror = null;
+  recognition.onend = null;
+  recognition.onspeechend = null;
+  try {
+    recognition.abort();
+  } catch (error) {
+    try {
+      recognition.stop();
+    } catch (stopError) {
+      // The browser may already have closed this session.
+    }
+  }
+}
+
+function resetGroceryTalk() {
+  groceryTalkGeneration += 1;
+  clearGroceryTalkTimer();
+  const recognition = groceryRecognition;
+  groceryRecognition = null;
+  state.listening = false;
+  releaseGroceryRecognition(recognition);
+  updateTalkButton();
 }
 
 function stopGroceryTalk() {
-  state.listening = false;
+  const recognition = groceryRecognition;
+  if (!recognition) {
+    resetGroceryTalk();
+    setSpeechStatus("");
+    return;
+  }
   try {
-    groceryRecognition?.stop();
+    recognition.stop();
   } catch (error) {
-    groceryRecognition = null;
+    resetGroceryTalk();
+    setSpeechStatus("");
   }
 }
 
 function startGroceryTalk() {
   if (state.listening) {
     stopGroceryTalk();
-    setSpeechStatus("");
-    const button = document.getElementById("talk-add");
-    if (button) button.textContent = "Talk to add items";
     return;
   }
   if (!window.isSecureContext) {
@@ -300,6 +395,8 @@ function startGroceryTalk() {
     showBanner("This browser cannot turn speech into grocery items. Type the item instead.", "bad");
     return;
   }
+  resetGroceryTalk();
+  const generation = groceryTalkGeneration;
   const recognition = new Ctor();
   groceryRecognition = recognition;
   recognition.lang = navigator.language || "en-US";
@@ -307,13 +404,14 @@ function startGroceryTalk() {
   recognition.maxAlternatives = 1;
   recognition.continuous = false;
   state.listening = true;
-  const button = document.getElementById("talk-add");
-  if (button) {
-    button.textContent = "Listening… tap to stop";
-    button.classList.add("listening");
-  }
+  updateTalkButton();
   setSpeechStatus("Listening for grocery items…");
+  groceryTalkTimer = setTimeout(() => {
+    if (generation !== groceryTalkGeneration || !state.listening) return;
+    stopGroceryTalk();
+  }, 12000);
   recognition.onresult = (event) => {
+    if (generation !== groceryTalkGeneration) return;
     let finalText = "";
     let interim = "";
     for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -327,10 +425,18 @@ function startGroceryTalk() {
       setSpeechStatus(recognition._finalTranscript);
     }
   };
+  recognition.onspeechend = () => {
+    if (generation !== groceryTalkGeneration) return;
+    try {
+      recognition.stop();
+    } catch (error) {
+      // onend will finish the session.
+    }
+  };
   recognition.onerror = (event) => {
-    state.listening = false;
-    groceryRecognition = null;
+    if (generation !== groceryTalkGeneration) return;
     const code = event.error || "";
+    if (code === "aborted") return;
     const message = code === "not-allowed" || code === "service-not-allowed"
       ? "Microphone permission is needed to talk-to-add grocery items."
       : code === "no-speech"
@@ -338,19 +444,19 @@ function startGroceryTalk() {
         : code === "network"
           ? "Speech recognition needs a network connection in this browser."
           : "Could not hear that. Tap Talk to add items and try again.";
-    showBanner(message, "bad");
+    recognition._speechError = message;
   };
   recognition.onend = async () => {
+    if (generation !== groceryTalkGeneration) return;
     const transcript = recognition._finalTranscript || "";
+    const speechError = recognition._speechError || "";
     groceryRecognition = null;
     state.listening = false;
+    clearGroceryTalkTimer();
+    updateTalkButton();
     if (!transcript) {
-      const talkButton = document.getElementById("talk-add");
-      if (talkButton) {
-        talkButton.textContent = "Talk to add items";
-        talkButton.classList.remove("listening");
-      }
-      if (!state.banner || state.bannerKind !== "bad") setSpeechStatus("");
+      if (speechError) showBanner(speechError, "bad");
+      else setSpeechStatus("");
       return;
     }
     try {
@@ -362,9 +468,25 @@ function startGroceryTalk() {
   try {
     recognition.start();
   } catch (error) {
-    state.listening = false;
-    groceryRecognition = null;
-    showBanner("Could not start talk to add. Tap the button and try again.", "bad");
+    releaseGroceryRecognition(recognition);
+    try {
+      const retry = new Ctor();
+      groceryRecognition = retry;
+      retry.lang = recognition.lang;
+      retry.interimResults = true;
+      retry.maxAlternatives = 1;
+      retry.continuous = false;
+      retry.onresult = recognition.onresult;
+      retry.onerror = recognition.onerror;
+      retry.onend = recognition.onend;
+      retry.onspeechend = recognition.onspeechend;
+      state.listening = true;
+      updateTalkButton();
+      retry.start();
+    } catch (retryError) {
+      resetGroceryTalk();
+      showBanner("Could not start talk to add. Tap the button and try again.", "bad");
+    }
   }
 }
 

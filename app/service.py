@@ -469,10 +469,21 @@ def set_check(db: Session, week_start: date, item_key: str, checked: bool) -> di
     return shopping_list(db, monday)
 
 
-def add_manual_item(db: Session, start: date, name: str) -> dict:
+def add_manual_item(db: Session, start: date, name: str, store_id: int | None = None) -> dict:
     monday = week_start_for(start)
+    if store_id is not None and db.get(Store, store_id) is None:
+        raise HTTPException(status_code=404, detail="That store is not saved.")
     item = ShoppingManualItem(week_start=monday, name=name.strip())
     db.add(item)
+    db.flush()
+    if store_id is not None:
+        db.add(
+            ShoppingAssignment(
+                week_start=monday,
+                item_key=f"manual:{item.id}",
+                store_id=store_id,
+            )
+        )
     db.commit()
     return shopping_list(db, monday)
 
