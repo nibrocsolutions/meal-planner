@@ -361,6 +361,24 @@ function clearGroceryRestartTimer() {
   }
 }
 
+function disposeGroceryRecognition() {
+  const recognition = groceryRecognition;
+  groceryRecognition = null;
+  if (!recognition) return;
+  recognition.onresult = null;
+  recognition.onerror = null;
+  recognition.onend = null;
+  try {
+    recognition.abort();
+  } catch (error) {
+    try {
+      recognition.stop();
+    } catch (stopError) {
+      // The browser may already have closed this session.
+    }
+  }
+}
+
 function finishGroceryTalk(errorMessage) {
   if (groceryFinishing) return;
   groceryFinishing = true;
@@ -369,6 +387,7 @@ function finishGroceryTalk(errorMessage) {
   clearGroceryTalkTimer();
   clearGroceryCommitTimer();
   clearGroceryRestartTimer();
+  disposeGroceryRecognition();
   updateTalkButton();
   const transcript = groceryTranscript.trim();
   groceryTranscript = "";
@@ -390,18 +409,23 @@ function scheduleGroceryCommit() {
       groceryRecognition?.stop();
     } catch (error) {
       finishGroceryTalk();
+      return;
     }
+    setTimeout(() => {
+      if (!groceryFinishing && groceryTranscript.trim()) finishGroceryTalk();
+    }, 500);
   }, GROCERY_COMMIT_PAUSE_MS);
 }
 
 function startGroceryRecognitionSession() {
+  disposeGroceryRecognition();
   const recognition = ensureGroceryRecognition();
   try {
     recognition.start();
     return true;
   } catch (error) {
+    disposeGroceryRecognition();
     try {
-      groceryRecognition = null;
       ensureGroceryRecognition().start();
       return true;
     } catch (retryError) {
@@ -457,7 +481,7 @@ function ensureGroceryRecognition() {
   };
   recognition.onend = () => {
     if (groceryFinishing) return;
-    if (groceryTranscript.trim() && !groceryWantListen) {
+    if (groceryTranscript.trim()) {
       finishGroceryTalk();
       return;
     }
@@ -480,7 +504,11 @@ function stopGroceryTalk() {
     groceryRecognition?.stop();
   } catch (error) {
     finishGroceryTalk();
+    return;
   }
+  setTimeout(() => {
+    if (!groceryFinishing && !groceryWantListen && state.listening) finishGroceryTalk();
+  }, 500);
 }
 
 function startGroceryTalk() {
@@ -488,6 +516,7 @@ function startGroceryTalk() {
     stopGroceryTalk();
     return;
   }
+  disposeGroceryRecognition();
   if (!window.isSecureContext) {
     showBanner("Talk to add needs HTTPS or localhost so the phone can use the microphone.", "bad");
     return;
