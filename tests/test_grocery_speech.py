@@ -81,5 +81,7 @@ def test_shopping_list_has_talk_to_add_button():
     assert "restartGroceryTalk" in js
     assert "Listening… speak now. Tap to stop." in js
     assert "onspeechend" not in js
+    assert "disposeGroceryRecognition" in js
+    assert "if (groceryTranscript.trim())" in js
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "Talk to add items" in readme
