@@ -31,7 +31,15 @@ const COMPOUND_AND_ITEMS = [
 
 let groceryRecognition = null;
 let groceryTalkTimer = null;
-let groceryTalkGeneration = 0;
+let groceryCommitTimer = null;
+let groceryRestartTimer = null;
+let groceryWantListen = false;
+let groceryTranscript = "";
+let groceryListenDeadline = 0;
+let groceryRestartCount = 0;
+let groceryFinishing = false;
+const GROCERY_LISTEN_MS = 15000;
+const GROCERY_COMMIT_PAUSE_MS = 1400;
 
 const app = document.getElementById("app");
 const overlay = document.getElementById("overlay");
@@ -339,45 +347,139 @@ function clearGroceryTalkTimer() {
   }
 }
 
-function releaseGroceryRecognition(recognition) {
-  if (!recognition) return;
-  recognition.onresult = null;
-  recognition.onerror = null;
-  recognition.onend = null;
-  recognition.onspeechend = null;
+function clearGroceryCommitTimer() {
+  if (groceryCommitTimer) {
+    clearTimeout(groceryCommitTimer);
+    groceryCommitTimer = null;
+  }
+}
+
+function clearGroceryRestartTimer() {
+  if (groceryRestartTimer) {
+    clearTimeout(groceryRestartTimer);
+    groceryRestartTimer = null;
+  }
+}
+
+function finishGroceryTalk(errorMessage) {
+  if (groceryFinishing) return;
+  groceryFinishing = true;
+  groceryWantListen = false;
+  state.listening = false;
+  clearGroceryTalkTimer();
+  clearGroceryCommitTimer();
+  clearGroceryRestartTimer();
+  updateTalkButton();
+  const transcript = groceryTranscript.trim();
+  groceryTranscript = "";
+  groceryFinishing = false;
+  if (!transcript) {
+    if (errorMessage) showBanner(errorMessage, "bad");
+    else setSpeechStatus("");
+    return;
+  }
+  addSpokenGroceryItems(transcript).catch((error) => showBanner(error.message, "bad"));
+}
+
+function scheduleGroceryCommit() {
+  clearGroceryCommitTimer();
+  groceryCommitTimer = setTimeout(() => {
+    if (!groceryTranscript.trim()) return;
+    groceryWantListen = false;
+    try {
+      groceryRecognition?.stop();
+    } catch (error) {
+      finishGroceryTalk();
+    }
+  }, GROCERY_COMMIT_PAUSE_MS);
+}
+
+function startGroceryRecognitionSession() {
+  const recognition = ensureGroceryRecognition();
   try {
-    recognition.abort();
+    recognition.start();
+    return true;
   } catch (error) {
     try {
-      recognition.stop();
-    } catch (stopError) {
-      // The browser may already have closed this session.
+      groceryRecognition = null;
+      ensureGroceryRecognition().start();
+      return true;
+    } catch (retryError) {
+      return false;
     }
   }
 }
 
-function resetGroceryTalk() {
-  groceryTalkGeneration += 1;
-  clearGroceryTalkTimer();
-  const recognition = groceryRecognition;
-  groceryRecognition = null;
-  state.listening = false;
-  releaseGroceryRecognition(recognition);
-  updateTalkButton();
+function restartGroceryTalk() {
+  if (!groceryWantListen) return;
+  if (Date.now() >= groceryListenDeadline || groceryRestartCount >= 8) {
+    finishGroceryTalk(groceryTranscript ? "" : "I didn't hear anything. Tap Talk to add items and try again.");
+    return;
+  }
+  groceryRestartCount += 1;
+  clearGroceryRestartTimer();
+  groceryRestartTimer = setTimeout(() => {
+    if (!groceryWantListen) return;
+    if (!startGroceryRecognitionSession()) {
+      finishGroceryTalk("Tap Talk to add items again and speak right away.");
+    }
+  }, 220);
+}
+
+function ensureGroceryRecognition() {
+  if (groceryRecognition) return groceryRecognition;
+  const Ctor = speechRecognitionCtor();
+  const recognition = new Ctor();
+  recognition.lang = navigator.language || "en-US";
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+  recognition.continuous = true;
+  recognition.onresult = (event) => {
+    if (!groceryWantListen) return;
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const piece = event.results[i][0]?.transcript || "";
+      if (event.results[i].isFinal) groceryTranscript = `${groceryTranscript} ${piece}`.trim();
+      else interim += piece;
+    }
+    setSpeechStatus(groceryTranscript || interim || "Listening… speak now. Tap to stop.");
+    if (groceryTranscript) scheduleGroceryCommit();
+  };
+  recognition.onerror = (event) => {
+    const code = event.error || "";
+    if (code === "aborted" || code === "no-speech") return;
+    groceryWantListen = false;
+    recognition._fatalError = code === "not-allowed" || code === "service-not-allowed"
+      ? "Microphone permission is needed to talk-to-add grocery items."
+      : code === "network"
+        ? "Speech recognition needs a network connection in this browser."
+        : "Could not hear that. Tap Talk to add items and try again.";
+  };
+  recognition.onend = () => {
+    if (groceryFinishing) return;
+    if (groceryTranscript.trim() && !groceryWantListen) {
+      finishGroceryTalk();
+      return;
+    }
+    if (groceryWantListen) {
+      setSpeechStatus("Listening… speak now. Tap to stop.");
+      restartGroceryTalk();
+      return;
+    }
+    finishGroceryTalk(recognition._fatalError || "");
+  };
+  groceryRecognition = recognition;
+  return recognition;
 }
 
 function stopGroceryTalk() {
-  const recognition = groceryRecognition;
-  if (!recognition) {
-    resetGroceryTalk();
-    setSpeechStatus("");
-    return;
-  }
+  groceryWantListen = false;
+  clearGroceryCommitTimer();
+  clearGroceryRestartTimer();
   try {
-    recognition.stop();
+    groceryRecognition?.stop();
   } catch (error) {
-    resetGroceryTalk();
-    setSpeechStatus("");
+    finishGroceryTalk();
   }
 }
 
@@ -390,103 +492,29 @@ function startGroceryTalk() {
     showBanner("Talk to add needs HTTPS or localhost so the phone can use the microphone.", "bad");
     return;
   }
-  const Ctor = speechRecognitionCtor();
-  if (!Ctor) {
+  if (!speechRecognitionCtor()) {
     showBanner("This browser cannot turn speech into grocery items. Type the item instead.", "bad");
     return;
   }
-  resetGroceryTalk();
-  const generation = groceryTalkGeneration;
-  const recognition = new Ctor();
-  groceryRecognition = recognition;
-  recognition.lang = navigator.language || "en-US";
-  recognition.interimResults = true;
-  recognition.maxAlternatives = 1;
-  recognition.continuous = false;
+  groceryWantListen = true;
+  groceryTranscript = "";
+  groceryRestartCount = 0;
+  groceryListenDeadline = Date.now() + GROCERY_LISTEN_MS;
+  groceryFinishing = false;
+  if (groceryRecognition) groceryRecognition._fatalError = "";
   state.listening = true;
   updateTalkButton();
-  setSpeechStatus("Listening for grocery items…");
+  setSpeechStatus("Listening… speak now. Tap to stop.");
+  clearGroceryTalkTimer();
   groceryTalkTimer = setTimeout(() => {
-    if (generation !== groceryTalkGeneration || !state.listening) return;
+    if (!state.listening) return;
     stopGroceryTalk();
-  }, 12000);
-  recognition.onresult = (event) => {
-    if (generation !== groceryTalkGeneration) return;
-    let finalText = "";
-    let interim = "";
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      const piece = event.results[i][0]?.transcript || "";
-      if (event.results[i].isFinal) finalText += piece;
-      else interim += piece;
-    }
-    if (interim) setSpeechStatus(interim);
-    if (finalText.trim()) {
-      recognition._finalTranscript = `${recognition._finalTranscript || ""} ${finalText}`.trim();
-      setSpeechStatus(recognition._finalTranscript);
-    }
-  };
-  recognition.onspeechend = () => {
-    if (generation !== groceryTalkGeneration) return;
-    try {
-      recognition.stop();
-    } catch (error) {
-      // onend will finish the session.
-    }
-  };
-  recognition.onerror = (event) => {
-    if (generation !== groceryTalkGeneration) return;
-    const code = event.error || "";
-    if (code === "aborted") return;
-    const message = code === "not-allowed" || code === "service-not-allowed"
-      ? "Microphone permission is needed to talk-to-add grocery items."
-      : code === "no-speech"
-        ? "I didn't hear anything. Tap Talk to add items and try again."
-        : code === "network"
-          ? "Speech recognition needs a network connection in this browser."
-          : "Could not hear that. Tap Talk to add items and try again.";
-    recognition._speechError = message;
-  };
-  recognition.onend = async () => {
-    if (generation !== groceryTalkGeneration) return;
-    const transcript = recognition._finalTranscript || "";
-    const speechError = recognition._speechError || "";
-    groceryRecognition = null;
+  }, GROCERY_LISTEN_MS);
+  if (!startGroceryRecognitionSession()) {
+    groceryWantListen = false;
     state.listening = false;
-    clearGroceryTalkTimer();
     updateTalkButton();
-    if (!transcript) {
-      if (speechError) showBanner(speechError, "bad");
-      else setSpeechStatus("");
-      return;
-    }
-    try {
-      await addSpokenGroceryItems(transcript);
-    } catch (error) {
-      showBanner(error.message, "bad");
-    }
-  };
-  try {
-    recognition.start();
-  } catch (error) {
-    releaseGroceryRecognition(recognition);
-    try {
-      const retry = new Ctor();
-      groceryRecognition = retry;
-      retry.lang = recognition.lang;
-      retry.interimResults = true;
-      retry.maxAlternatives = 1;
-      retry.continuous = false;
-      retry.onresult = recognition.onresult;
-      retry.onerror = recognition.onerror;
-      retry.onend = recognition.onend;
-      retry.onspeechend = recognition.onspeechend;
-      state.listening = true;
-      updateTalkButton();
-      retry.start();
-    } catch (retryError) {
-      resetGroceryTalk();
-      showBanner("Could not start talk to add. Tap the button and try again.", "bad");
-    }
+    showBanner("Could not start talk to add. Tap the button and try again.", "bad");
   }
 }
 
