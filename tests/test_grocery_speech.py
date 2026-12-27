@@ -56,6 +56,23 @@ def test_parse_spoken_items_from_costco():
     assert trader["store"]["name"] == "Trader Joe's"
 
 
+def test_spoken_costco_phrase_adds_honey_and_spaghetti_sauce(client):
+    stores = client.get("/api/stores").json()
+    costco = next(store for store in stores if store["name"] == "Costco")
+    start = (date.today() - timedelta(days=date.today().weekday())).isoformat()
+    parsed = parse_spoken("Honey and spaghetti sauce from Costco")
+    assert parsed["items"] == ["Honey", "spaghetti sauce"]
+    assert parsed["store"]["name"] == "Costco"
+    added = client.post(
+        "/api/shopping/manual-batch",
+        json={"names": parsed["items"], "week_start": start, "store_id": costco["id"]},
+    )
+    assert added.status_code == 200
+    items = {item["name"]: item for item in added.json()["items"]}
+    assert items["Honey"]["store_id"] == costco["id"]
+    assert items["spaghetti sauce"]["store_id"] == costco["id"]
+
+
 def test_manual_item_can_be_added_to_costco(client):
     stores = client.get("/api/stores").json()
     costco = next(store for store in stores if store["name"] == "Costco")

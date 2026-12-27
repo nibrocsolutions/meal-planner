@@ -34,6 +34,7 @@ from app.schemas import (
     DinnerOutSpotUpdate,
     ImportUrl,
     ManualItemIn,
+    ManualItemsIn,
     MealMove,
     MealWrite,
     NtfySettingsIn,
@@ -49,6 +50,7 @@ from app.schemas import (
 from app.seed import seed_if_empty
 from app.service import (
     add_manual_item,
+    add_manual_items,
     assign_store,
     clear_week,
     create_recipe,
@@ -324,6 +326,11 @@ def api_check_item(payload: CheckIn, db: Session = Depends(get_db)) -> dict:
 @app.post("/api/shopping/manual")
 def api_add_manual(payload: ManualItemIn, db: Session = Depends(get_db)) -> dict:
     return add_manual_item(db, payload.week_start or date.today(), payload.name, payload.store_id)
+
+
+@app.post("/api/shopping/manual-batch")
+def api_add_manual_batch(payload: ManualItemsIn, db: Session = Depends(get_db)) -> dict:
+    return add_manual_items(db, payload.week_start or date.today(), payload.names, payload.store_id)
 
 
 @app.delete("/api/shopping/manual/{item_id}")
