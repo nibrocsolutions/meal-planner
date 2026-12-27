@@ -54,6 +54,18 @@ def test_parse_spoken_items_from_costco():
     trader = parse_spoken("buy oat milk and eggs from Trader Joe's")
     assert trader["items"] == ["oat milk", "eggs"]
     assert trader["store"]["name"] == "Trader Joe's"
+    bare = parse_spoken("Honey and spaghetti sauce Costco")
+    assert bare["items"] == ["Honey", "spaghetti sauce"]
+    assert bare["store"]["name"] == "Costco"
+    polite = parse_spoken("Honey and spaghetti sauce from Costco please")
+    assert polite["items"] == ["Honey", "spaghetti sauce"]
+    assert polite["store"]["name"] == "Costco"
+    spaced = parse_spoken("Honey and spaghetti sauce from Cost Co")
+    assert spaced["items"] == ["Honey", "spaghetti sauce"]
+    assert spaced["store"]["name"] == "Costco"
+    leading = parse_spoken("from Costco honey and spaghetti sauce")
+    assert leading["items"] == ["honey", "spaghetti sauce"]
+    assert leading["store"]["name"] == "Costco"
 
 
 def test_spoken_costco_phrase_adds_honey_and_spaghetti_sauce(client):
@@ -120,7 +132,10 @@ def test_shopping_list_has_talk_to_add_button():
     assert "restartGroceryTalk" in js
     assert "Listening… speak now. Tap to stop." in js
     assert "onspeechend" not in js
+    assert "banner-close" in js
+    assert "dismissBanner" in js
     assert "disposeGroceryRecognition" in js
-    assert "if (groceryTranscript.trim())" in js
+    assert "heardGroceryTranscript" in js
+    assert "groceryInterim" in js
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "Talk to add items" in readme
