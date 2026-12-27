@@ -130,6 +130,27 @@ class ManualItemIn(BaseModel):
     store_id: int | None = None
 
 
+class ManualItemsIn(BaseModel):
+    names: list[str] = Field(min_length=1, max_length=30)
+    week_start: date | None = None
+    store_id: int | None = None
+
+    @field_validator("names")
+    @classmethod
+    def clean_names(cls, value: list[str]) -> list[str]:
+        cleaned = []
+        for name in value:
+            text = (name or "").strip()
+            if not text:
+                continue
+            if len(text) > 200:
+                raise ValueError("Each grocery item needs a shorter name.")
+            cleaned.append(text)
+        if not cleaned:
+            raise ValueError("Say or type at least one grocery item.")
+        return cleaned
+
+
 class CheckIn(BaseModel):
     week_start: date
     item_key: str

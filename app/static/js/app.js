@@ -80,7 +80,10 @@ async function api(path, options = {}) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.detail || "Something went wrong.");
+    const detail = typeof data.detail === "string" ? data.detail : "";
+    const error = new Error(detail || `Could not save that (${response.status}).`);
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -183,7 +186,8 @@ async function apiUpload(path, file) {
   const response = await fetch(path, { method: "POST", body });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.detail || "Something went wrong.");
+    const detail = typeof data.detail === "string" ? data.detail : "";
+    throw new Error(detail || `Could not save that (${response.status}).`);
   }
   return data;
 }
@@ -315,17 +319,29 @@ function setSpeechStatus(message) {
 }
 
 async function addSpokenGroceryItems(transcript) {
+  if (!state.shopping?.start) {
+    state.shopping = await api(`/api/shopping?start=${state.weekStart || ""}&meal_type=dinner`);
+  }
   const parsed = parseSpokenGroceryRequest(transcript, state.shopping?.stores || state.stores);
   const names = parsed.items;
   if (!names.length) {
     throw new Error("I didn't catch an item name. Tap Talk to add items and try again.");
   }
   const storeId = parsed.store?.id || null;
-  for (const name of names) {
-    state.shopping = await api("/api/shopping/manual", {
+  const weekStart = state.shopping.start;
+  try {
+    state.shopping = await api("/api/shopping/manual-batch", {
       method: "POST",
-      body: JSON.stringify({ name, week_start: state.shopping.start, store_id: storeId }),
+      body: JSON.stringify({ names, week_start: weekStart, store_id: storeId }),
     });
+  } catch (error) {
+    if (error.status !== 404 && error.status !== 405) throw error;
+    for (const name of names) {
+      state.shopping = await api("/api/shopping/manual", {
+        method: "POST",
+        body: JSON.stringify({ name, week_start: weekStart, store_id: storeId }),
+      });
+    }
   }
   state.listening = false;
   state.speechStatus = "";

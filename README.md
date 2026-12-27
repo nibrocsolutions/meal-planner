@@ -117,6 +117,7 @@ pytest
 | GET | `/api/shopping?start=&store_id=` | Shopping list, optional store filter |
 | PUT | `/api/shopping/check` | Check or uncheck an item |
 | POST | `/api/shopping/manual` | Add an extra item |
+| POST | `/api/shopping/manual-batch` | Add several extra items, optionally assigned to a store |
 | DELETE | `/api/shopping/manual/{id}` | Remove an extra item |
 | PUT | `/api/shopping/assign` | Assign an item to a store |
 | POST | `/api/shopping/send-ntfy` | Push the unchecked list to ntfy |
