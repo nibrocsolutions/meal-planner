@@ -15,7 +15,21 @@ const state = {
   vision: null,
   banner: "",
   bannerKind: "good",
+  listening: false,
+  speechStatus: "",
 };
+
+const COMPOUND_AND_ITEMS = [
+  "mac and cheese",
+  "macaroni and cheese",
+  "salt and pepper",
+  "oil and vinegar",
+  "peanut butter and jelly",
+  "sweet and sour sauce",
+  "fish and chips",
+];
+
+let groceryRecognition = null;
 
 const app = document.getElementById("app");
 const overlay = document.getElementById("overlay");
@@ -205,6 +219,155 @@ function ingredientLines(ingredients) {
   return (ingredients || []).map((item) => `${item.amount || ""} ${item.name || ""}`.trim()).join("\n");
 }
 
+function speechRecognitionCtor() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function parseSpokenGroceryItems(transcript) {
+  let text = String(transcript || "").replace(/\s+/g, " ").trim();
+  if (!text) return [];
+  text = text.replace(/^(please\s+)?(can you\s+)?(add|get|buy|grab|pick up)\s+/i, "");
+  text = text.replace(/\s+to (the )?(grocery |shopping )?list\.?$/i, "");
+  text = text.replace(/[.?!]+$/g, "").trim();
+  COMPOUND_AND_ITEMS.forEach((phrase, index) => {
+    const token = `__compound_${index}__`;
+    const pattern = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig");
+    text = text.replace(pattern, token);
+  });
+  const parts = text
+    .split(/\s*(?:,|;|\n|\bthen\b|\balso\b|\bplus\b|\band\b)\s*/i)
+    .map((part) => part.replace(/__compound_(\d+)__/gi, (_, index) => COMPOUND_AND_ITEMS[Number(index)] || "").trim())
+    .map((part) => part.replace(/^and\s+/i, "").trim())
+    .filter(Boolean)
+    .map((part) => part.slice(0, 200));
+  const seen = new Set();
+  return parts.filter((name) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function setSpeechStatus(message) {
+  state.speechStatus = message || "";
+  const slot = document.getElementById("talk-status");
+  if (slot) {
+    slot.hidden = !state.speechStatus;
+    slot.textContent = state.speechStatus;
+  }
+}
+
+async function addSpokenGroceryItems(transcript) {
+  const names = parseSpokenGroceryItems(transcript);
+  if (!names.length) {
+    throw new Error("I didn't catch an item name. Tap Talk to add items and try again.");
+  }
+  for (const name of names) {
+    state.shopping = await api("/api/shopping/manual", {
+      method: "POST",
+      body: JSON.stringify({ name, week_start: state.shopping.start }),
+    });
+  }
+  state.listening = false;
+  state.speechStatus = "";
+  showBanner(names.length === 1 ? `Added ${names[0]}.` : `Added ${names.join(", ")}.`);
+}
+
+function stopGroceryTalk() {
+  state.listening = false;
+  try {
+    groceryRecognition?.stop();
+  } catch (error) {
+    groceryRecognition = null;
+  }
+}
+
+function startGroceryTalk() {
+  if (state.listening) {
+    stopGroceryTalk();
+    setSpeechStatus("");
+    const button = document.getElementById("talk-add");
+    if (button) button.textContent = "Talk to add items";
+    return;
+  }
+  if (!window.isSecureContext) {
+    showBanner("Talk to add needs HTTPS or localhost so the phone can use the microphone.", "bad");
+    return;
+  }
+  const Ctor = speechRecognitionCtor();
+  if (!Ctor) {
+    showBanner("This browser cannot turn speech into grocery items. Type the item instead.", "bad");
+    return;
+  }
+  const recognition = new Ctor();
+  groceryRecognition = recognition;
+  recognition.lang = navigator.language || "en-US";
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+  recognition.continuous = false;
+  state.listening = true;
+  const button = document.getElementById("talk-add");
+  if (button) {
+    button.textContent = "Listening… tap to stop";
+    button.classList.add("listening");
+  }
+  setSpeechStatus("Listening for grocery items…");
+  recognition.onresult = (event) => {
+    let finalText = "";
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const piece = event.results[i][0]?.transcript || "";
+      if (event.results[i].isFinal) finalText += piece;
+      else interim += piece;
+    }
+    if (interim) setSpeechStatus(interim);
+    if (finalText.trim()) {
+      recognition._finalTranscript = `${recognition._finalTranscript || ""} ${finalText}`.trim();
+      setSpeechStatus(recognition._finalTranscript);
+    }
+  };
+  recognition.onerror = (event) => {
+    state.listening = false;
+    groceryRecognition = null;
+    const code = event.error || "";
+    const message = code === "not-allowed" || code === "service-not-allowed"
+      ? "Microphone permission is needed to talk-to-add grocery items."
+      : code === "no-speech"
+        ? "I didn't hear anything. Tap Talk to add items and try again."
+        : code === "network"
+          ? "Speech recognition needs a network connection in this browser."
+          : "Could not hear that. Tap Talk to add items and try again.";
+    showBanner(message, "bad");
+  };
+  recognition.onend = async () => {
+    const transcript = recognition._finalTranscript || "";
+    groceryRecognition = null;
+    state.listening = false;
+    if (!transcript) {
+      const talkButton = document.getElementById("talk-add");
+      if (talkButton) {
+        talkButton.textContent = "Talk to add items";
+        talkButton.classList.remove("listening");
+      }
+      if (!state.banner || state.bannerKind !== "bad") setSpeechStatus("");
+      return;
+    }
+    try {
+      await addSpokenGroceryItems(transcript);
+    } catch (error) {
+      showBanner(error.message, "bad");
+    }
+  };
+  try {
+    recognition.start();
+  } catch (error) {
+    state.listening = false;
+    groceryRecognition = null;
+    showBanner("Could not start talk to add. Tap the button and try again.", "bad");
+  }
+}
+
 function renderWeek() {
   const week = state.week;
   const days = (week?.days || []).map((day) => {
@@ -293,6 +456,8 @@ function renderShopping() {
         <input name="name" maxlength="200" placeholder="Paper towels" required>
       </label>
       <button class="secondary" type="submit">Add item</button>
+      <button type="button" class="secondary${state.listening ? " listening" : ""}" id="talk-add">${state.listening ? "Listening… tap to stop" : "Talk to add items"}</button>
+      <p id="talk-status" class="muted" ${state.speechStatus ? "" : "hidden"}>${escapeHtml(state.speechStatus)}</p>
     </form>
     <div class="stack">${body}</div>
   `;
@@ -682,6 +847,7 @@ function bind() {
     });
     render();
   });
+  document.getElementById("talk-add")?.addEventListener("click", () => startGroceryTalk());
   app.querySelectorAll("[data-del-manual]").forEach((button) => {
     button.addEventListener("click", async () => {
       if (!(await confirmRemove())) return;

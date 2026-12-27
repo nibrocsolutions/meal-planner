@@ -106,7 +106,12 @@ h2 { font-size: 18px; margin: 0; }
   font-weight: 650;
 }
 .danger { color: var(--bad); }
-.primary:disabled, .danger:disabled { opacity: 0.45; }
+.primary:disabled, .danger:disabled, .secondary:disabled { opacity: 0.45; }
+.secondary.listening {
+  background: var(--clay);
+  color: white;
+  border-color: var(--clay);
+}
 
 .banner {
   border-radius: 14px;
