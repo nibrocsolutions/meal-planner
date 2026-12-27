@@ -73,6 +73,28 @@ def test_spoken_costco_phrase_adds_honey_and_spaghetti_sauce(client):
     assert items["spaghetti sauce"]["store_id"] == costco["id"]
 
 
+def test_costco_add_works_after_deleting_a_previous_manual_item(client):
+    stores = client.get("/api/stores").json()
+    costco = next(store for store in stores if store["name"] == "Costco")
+    start = (date.today() - timedelta(days=date.today().weekday())).isoformat()
+    first = client.post(
+        "/api/shopping/manual",
+        json={"name": "reuse-probe", "week_start": start, "store_id": costco["id"]},
+    )
+    assert first.status_code == 200
+    probe = next(item for item in first.json()["items"] if item["name"] == "reuse-probe")
+    deleted = client.delete(f"/api/shopping/manual/{probe['manual_id']}")
+    assert deleted.status_code == 200
+    added = client.post(
+        "/api/shopping/manual-batch",
+        json={"names": ["Honey", "spaghetti sauce"], "week_start": start, "store_id": costco["id"]},
+    )
+    assert added.status_code == 200
+    items = {item["name"]: item for item in added.json()["items"]}
+    assert items["Honey"]["store_name"] == "Costco"
+    assert items["spaghetti sauce"]["store_name"] == "Costco"
+
+
 def test_manual_item_can_be_added_to_costco(client):
     stores = client.get("/api/stores").json()
     costco = next(store for store in stores if store["name"] == "Costco")

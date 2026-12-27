@@ -473,6 +473,36 @@ def add_manual_item(db: Session, start: date, name: str, store_id: int | None = 
     return add_manual_items(db, start, [name], store_id)
 
 
+def _clear_manual_item_state(db: Session, week_start: date, item_key: str) -> None:
+    for row in db.scalars(
+        select(ShoppingAssignment).where(
+            ShoppingAssignment.week_start == week_start,
+            ShoppingAssignment.item_key == item_key,
+        )
+    ).all():
+        db.delete(row)
+    for row in db.scalars(
+        select(ShoppingCheck).where(
+            ShoppingCheck.week_start == week_start,
+            ShoppingCheck.item_key == item_key,
+        )
+    ).all():
+        db.delete(row)
+
+
+def _assign_manual_store(db: Session, week_start: date, item_key: str, store_id: int) -> None:
+    row = db.scalar(
+        select(ShoppingAssignment).where(
+            ShoppingAssignment.week_start == week_start,
+            ShoppingAssignment.item_key == item_key,
+        )
+    )
+    if row is None:
+        db.add(ShoppingAssignment(week_start=week_start, item_key=item_key, store_id=store_id))
+    else:
+        row.store_id = store_id
+
+
 def add_manual_items(db: Session, start: date, names: list[str], store_id: int | None = None) -> dict:
     monday = week_start_for(start)
     if store_id is not None and db.get(Store, store_id) is None:
@@ -484,14 +514,11 @@ def add_manual_items(db: Session, start: date, names: list[str], store_id: int |
         item = ShoppingManualItem(week_start=monday, name=cleaned)
         db.add(item)
         db.flush()
+        item_key = f"manual:{item.id}"
+        # SQLite can reuse a deleted item id, so clear any leftover check/assignment first.
+        _clear_manual_item_state(db, monday, item_key)
         if store_id is not None:
-            db.add(
-                ShoppingAssignment(
-                    week_start=monday,
-                    item_key=f"manual:{item.id}",
-                    store_id=store_id,
-                )
-            )
+            _assign_manual_store(db, monday, item_key, store_id)
     db.commit()
     return shopping_list(db, monday)
 
@@ -501,6 +528,7 @@ def delete_manual_item(db: Session, item_id: int) -> dict:
     if item is None:
         raise HTTPException(status_code=404, detail="That extra item is not on the list.")
     week = item.week_start
+    _clear_manual_item_state(db, week, f"manual:{item.id}")
     db.delete(item)
     db.commit()
     return shopping_list(db, week)
