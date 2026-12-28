@@ -39,6 +39,13 @@ let groceryInterim = "";
 let groceryListenDeadline = 0;
 let groceryRestartCount = 0;
 let groceryFinishing = false;
+let groceryRecorder = null;
+let groceryRecordStream = null;
+let groceryRecordChunks = [];
+let groceryAudioContext = null;
+let groceryRecordWatch = 0;
+let groceryRecordHeard = false;
+let groceryRecordSilentSince = 0;
 const GROCERY_LISTEN_MS = 15000;
 const GROCERY_COMMIT_PAUSE_MS = 1400;
 
@@ -241,6 +248,27 @@ function ingredientLines(ingredients) {
 
 function speechRecognitionCtor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function isAppleTouchDevice() {
+  const ua = navigator.userAgent || "";
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function usesRecordedGroceryTalk() {
+  return isAppleTouchDevice() && !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+}
+
+function groceryRecorderMime() {
+  const types = ["audio/mp4", "audio/aac", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+  return types.find((type) => window.MediaRecorder?.isTypeSupported?.(type)) || "";
+}
+
+function groceryRecordingName(mime) {
+  if (mime.includes("mp4") || mime.includes("aac") || mime.includes("m4a")) return "talk.mp4";
+  if (mime.includes("ogg")) return "talk.ogg";
+  if (mime.includes("wav")) return "talk.wav";
+  return "talk.webm";
 }
 
 function normalizeStoreName(value) {
@@ -595,9 +623,175 @@ function stopGroceryTalk() {
   }, 500);
 }
 
+function stopGroceryRecordWatch() {
+  if (groceryRecordWatch) {
+    cancelAnimationFrame(groceryRecordWatch);
+    groceryRecordWatch = 0;
+  }
+  if (groceryAudioContext) {
+    groceryAudioContext.close().catch(() => {});
+    groceryAudioContext = null;
+  }
+}
+
+function releaseGroceryRecording() {
+  stopGroceryRecordWatch();
+  if (groceryRecorder && groceryRecorder.state !== "inactive") {
+    try {
+      groceryRecorder.stop();
+    } catch (error) {
+      // The recorder may already have stopped.
+    }
+  }
+  groceryRecorder = null;
+  groceryRecordChunks = [];
+  if (groceryRecordStream) {
+    groceryRecordStream.getTracks().forEach((track) => track.stop());
+    groceryRecordStream = null;
+  }
+}
+
+function watchGroceryRecording(stream) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  const context = new AudioCtx();
+  const source = context.createMediaStreamSource(stream);
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+  const data = new Uint8Array(analyser.fftSize);
+  groceryAudioContext = context;
+  groceryRecordHeard = false;
+  groceryRecordSilentSince = 0;
+  context.resume?.();
+  const tick = () => {
+    if (!groceryRecorder || groceryRecorder.state !== "recording") return;
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (const value of data) {
+      const centered = (value - 128) / 128;
+      sum += centered * centered;
+    }
+    const rms = Math.sqrt(sum / data.length);
+    const now = Date.now();
+    if (rms > 0.035) {
+      groceryRecordHeard = true;
+      groceryRecordSilentSince = 0;
+    } else if (groceryRecordHeard) {
+      if (!groceryRecordSilentSince) groceryRecordSilentSince = now;
+      else if (now - groceryRecordSilentSince >= GROCERY_COMMIT_PAUSE_MS) {
+        stopRecordedGroceryTalk();
+        return;
+      }
+    }
+    groceryRecordWatch = requestAnimationFrame(tick);
+  };
+  groceryRecordWatch = requestAnimationFrame(tick);
+}
+
+async function finishRecordedGroceryTalk(blob) {
+  state.listening = false;
+  groceryWantListen = false;
+  clearGroceryTalkTimer();
+  updateTalkButton();
+  setSpeechStatus("Adding what I heard…");
+  releaseGroceryRecording();
+  if (!blob || !blob.size) {
+    setSpeechStatus("");
+    showBanner("I didn't hear anything. Tap Talk to add items and try again.", "bad");
+    return;
+  }
+  try {
+    const file = new File([blob], groceryRecordingName(blob.type || ""), { type: blob.type || "application/octet-stream" });
+    const result = await apiUpload("/api/speech/transcribe", file);
+    const transcript = String(result.text || "").trim();
+    setSpeechStatus("");
+    if (!transcript) {
+      showBanner("I didn't hear anything. Tap Talk to add items and try again.", "bad");
+      return;
+    }
+    await addSpokenGroceryItems(transcript);
+  } catch (error) {
+    setSpeechStatus("");
+    showBanner(error.message, "bad");
+  }
+}
+
+function stopRecordedGroceryTalk() {
+  groceryWantListen = false;
+  clearGroceryTalkTimer();
+  stopGroceryRecordWatch();
+  const recorder = groceryRecorder;
+  if (!recorder || recorder.state === "inactive") {
+    finishRecordedGroceryTalk(null);
+    return;
+  }
+  recorder.onstop = () => {
+    const mime = recorder.mimeType || groceryRecorderMime() || "audio/mp4";
+    const blob = new Blob(groceryRecordChunks, { type: mime });
+    finishRecordedGroceryTalk(blob);
+  };
+  try {
+    recorder.stop();
+  } catch (error) {
+    finishRecordedGroceryTalk(null);
+  }
+}
+
+async function startRecordedGroceryTalk() {
+  if (!window.isSecureContext) {
+    showBanner("Talk to add needs HTTPS or localhost so the phone can use the microphone.", "bad");
+    return;
+  }
+  groceryWantListen = true;
+  state.listening = true;
+  updateTalkButton();
+  setSpeechStatus("Listening… speak now. Tap to stop.");
+  clearGroceryTalkTimer();
+  groceryTalkTimer = setTimeout(() => {
+    if (state.listening) stopRecordedGroceryTalk();
+  }, GROCERY_LISTEN_MS);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!groceryWantListen) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    groceryRecordStream = stream;
+    groceryRecordChunks = [];
+    const mime = groceryRecorderMime();
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) groceryRecordChunks.push(event.data);
+    };
+    groceryRecorder = recorder;
+    recorder.start(250);
+    watchGroceryRecording(stream);
+  } catch (error) {
+    groceryWantListen = false;
+    state.listening = false;
+    clearGroceryTalkTimer();
+    releaseGroceryRecording();
+    updateTalkButton();
+    setSpeechStatus("");
+    const denied = error && (error.name === "NotAllowedError" || error.name === "SecurityError");
+    showBanner(
+      denied
+        ? "Microphone permission is needed to talk-to-add grocery items."
+        : "Could not start talk to add. Tap the button and try again.",
+      "bad",
+    );
+  }
+}
+
 function startGroceryTalk() {
-  if (state.listening && groceryRecognition) {
-    stopGroceryTalk();
+  if (state.listening && (groceryRecognition || groceryRecorder || groceryWantListen)) {
+    if (usesRecordedGroceryTalk() || groceryRecorder) stopRecordedGroceryTalk();
+    else stopGroceryTalk();
+    return;
+  }
+  if (usesRecordedGroceryTalk()) {
+    startRecordedGroceryTalk();
     return;
   }
   state.listening = false;
@@ -1126,6 +1320,7 @@ function bind() {
         groceryTranscript = "";
         groceryInterim = "";
         disposeGroceryRecognition();
+        releaseGroceryRecording();
         render();
       } catch (error) {
         showBanner(error.message, "bad");

@@ -7,22 +7,26 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8097 \
     TZ=America/New_York \
     TIMEZONE=America/New_York \
-    NTFY_SERVER_URL=https://ntfy.sh
+    NTFY_SERVER_URL=https://ntfy.sh \
+    WHISPER_MODEL=small.en \
+    WHISPER_MODEL_DIR=/opt/whisper \
+    WHISPER_COMPUTE_TYPE=float32
 
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl tzdata tesseract-ocr \
+    && apt-get install -y --no-install-recommends curl tzdata tesseract-ocr ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -c "from faster_whisper import WhisperModel; WhisperModel('small.en', device='cpu', compute_type='float32', download_root='/opt/whisper')"
 
 COPY app ./app
 
 RUN mkdir -p /data \
     && useradd --create-home --uid 10001 appuser \
-    && chown -R appuser:appuser /app /data
+    && chown -R appuser:appuser /app /data /opt/whisper
 
 USER appuser
 
