@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -326,7 +327,15 @@ def api_delete_recipe(recipe_id: int, db: Session = Depends(get_db)) -> Response
 @app.post("/api/speech/transcribe")
 async def api_transcribe_speech(request: Request) -> dict:
     content_type = request.headers.get("content-type", "")
-    if content_type.lower().startswith("multipart/"):
+    if content_type.lower().startswith("application/json"):
+        payload = await request.json()
+        encoded = str((payload or {}).get("audio_base64") or "")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except Exception as exc:
+            raise SpeechError("I didn't hear anything. Tap Talk to add items and try again.") from exc
+        content_type = str((payload or {}).get("content_type") or "application/octet-stream")
+    elif content_type.lower().startswith("multipart/"):
         form = await request.form()
         upload = form.get("file")
         if upload is None or not hasattr(upload, "read"):
@@ -337,7 +346,8 @@ async def api_transcribe_speech(request: Request) -> dict:
         data = await request.body()
     if len(data) > MAX_AUDIO_BYTES:
         raise SpeechError("That recording is too long. Try a shorter grocery phrase.")
-    return {"text": transcribe_audio(data, content_type)}
+    text = await asyncio.to_thread(transcribe_audio, data, content_type)
+    return {"text": text}
 
 
 @app.get("/api/shopping")

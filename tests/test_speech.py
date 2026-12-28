@@ -49,6 +49,30 @@ def test_transcribe_accepts_raw_iphone_audio(client, monkeypatch):
     assert seen["content_type"] == "audio/mp4"
 
 
+def test_transcribe_accepts_json_audio(client, monkeypatch):
+    import base64
+
+    seen = {}
+
+    def fake_transcribe(data, content_type=None):
+        seen["data"] = data
+        seen["content_type"] = content_type
+        return "honey and spaghetti sauce from costco"
+
+    monkeypatch.setattr("app.main.transcribe_audio", fake_transcribe)
+    response = client.post(
+        "/api/speech/transcribe",
+        json={
+            "audio_base64": base64.b64encode(b"json-iphone-audio").decode("ascii"),
+            "content_type": "audio/mp4",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["text"] == "honey and spaghetti sauce from costco"
+    assert seen["data"] == b"json-iphone-audio"
+    assert seen["content_type"] == "audio/mp4"
+
+
 def test_talk_button_records_on_iphone():
     js = Path("app/static/js/app.js").read_text(encoding="utf-8")
     assert "function usesRecordedGroceryTalk" in js
@@ -56,3 +80,4 @@ def test_talk_button_records_on_iphone():
     assert "/api/speech/transcribe" in js
     assert "apiUploadAudio" in js
     assert "arrayBuffer" in js
+    assert "audio_base64" in js
