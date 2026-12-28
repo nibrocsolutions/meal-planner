@@ -324,11 +324,20 @@ def api_delete_recipe(recipe_id: int, db: Session = Depends(get_db)) -> Response
 
 
 @app.post("/api/speech/transcribe")
-async def api_transcribe_speech(file: UploadFile = File(...)) -> dict:
-    data = await file.read(MAX_AUDIO_BYTES + 1)
+async def api_transcribe_speech(request: Request) -> dict:
+    content_type = request.headers.get("content-type", "")
+    if content_type.lower().startswith("multipart/"):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise SpeechError("I didn't hear anything. Tap Talk to add items and try again.")
+        data = await upload.read(MAX_AUDIO_BYTES + 1)
+        content_type = getattr(upload, "content_type", None) or content_type
+    else:
+        data = await request.body()
     if len(data) > MAX_AUDIO_BYTES:
         raise SpeechError("That recording is too long. Try a shorter grocery phrase.")
-    return {"text": transcribe_audio(data, file.content_type)}
+    return {"text": transcribe_audio(data, content_type)}
 
 
 @app.get("/api/shopping")

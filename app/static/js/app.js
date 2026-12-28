@@ -80,20 +80,31 @@ function prettyRange(start, end) {
   return `${a.toLocaleDateString(undefined, opts)} – ${b.toLocaleDateString(undefined, opts)}`;
 }
 
+async function readApiResponse(response) {
+  if (response.status === 204) return null;
+  const text = await response.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (error) {
+    data = {};
+  }
+  if (!response.ok) {
+    const detail = typeof data.detail === "string" ? data.detail : "";
+    const plain = text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+    const failure = new Error(detail || plain || `Could not save that (${response.status}).`);
+    failure.status = response.status;
+    throw failure;
+  }
+  return data;
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
-  if (response.status === 204) return null;
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = typeof data.detail === "string" ? data.detail : "";
-    const error = new Error(detail || `Could not save that (${response.status}).`);
-    error.status = response.status;
-    throw error;
-  }
-  return data;
+  return readApiResponse(response);
 }
 
 function showBanner(message, kind = "good") {
@@ -194,15 +205,24 @@ async function loadAdmin() {
 }
 
 async function apiUpload(path, file) {
+  // iPhone Safari can drop a File body while this page is controlled by a service worker.
+  // Send an in-memory copy so the recording or photo actually reaches the Pi.
+  const bytes = await file.arrayBuffer();
   const body = new FormData();
-  body.append("file", file, file.name || "recipe.jpg");
+  const copy = new Blob([bytes], { type: file.type || "application/octet-stream" });
+  body.append("file", copy, file.name || "upload.bin");
   const response = await fetch(path, { method: "POST", body });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = typeof data.detail === "string" ? data.detail : "";
-    throw new Error(detail || `Could not save that (${response.status}).`);
-  }
-  return data;
+  return readApiResponse(response);
+}
+
+async function apiUploadAudio(path, blob) {
+  const bytes = await blob.arrayBuffer();
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": blob.type || "application/octet-stream" },
+    body: bytes,
+  });
+  return readApiResponse(response);
 }
 
 function loadHtmlImage(file) {
@@ -702,8 +722,7 @@ async function finishRecordedGroceryTalk(blob) {
     return;
   }
   try {
-    const file = new File([blob], groceryRecordingName(blob.type || ""), { type: blob.type || "application/octet-stream" });
-    const result = await apiUpload("/api/speech/transcribe", file);
+    const result = await apiUploadAudio("/api/speech/transcribe", blob);
     const transcript = String(result.text || "").trim();
     setSpeechStatus("");
     if (!transcript) {
