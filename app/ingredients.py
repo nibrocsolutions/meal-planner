@@ -316,7 +316,7 @@ def parse_ingredient_line(line: str) -> tuple[str, str]:
 
 
 def search_query_for(name: str) -> str:
-    """Turn a recipe ingredient into a store search like 'chicken breast'."""
+    """Turn a recipe ingredient into a short grocery name like 'chicken breast'."""
     text = name or ""
     text = re.sub(r"\([^)]*\)", " ", text)
     amount, parsed = parse_ingredient_line(text)

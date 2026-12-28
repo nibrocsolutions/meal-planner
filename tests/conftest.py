@@ -20,6 +20,9 @@ def fresh_database():
     engine.dispose()
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    from app.migrate import migrate_schema
+
+    migrate_schema(engine)
     db = SessionLocal()
     try:
         seed_if_empty(db)

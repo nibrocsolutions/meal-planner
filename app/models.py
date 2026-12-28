@@ -70,17 +70,6 @@ class MealPlan(Base):
     spot: Mapped[DinnerOutSpot | None] = relationship()
 
 
-class Store(Base):
-    __tablename__ = "stores"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
-    name: Mapped[str] = mapped_column(String(120), nullable=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    search_url_template: Mapped[str] = mapped_column(String(400), nullable=False)
-    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-
-
 class ShoppingCheck(Base):
     __tablename__ = "shopping_checks"
     __table_args__ = (UniqueConstraint("week_start", "item_key", name="uq_shopping_check"),)
@@ -95,20 +84,8 @@ class ShoppingManualItem(Base):
     __tablename__ = "shopping_manual_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    week_start: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    checked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-
-
-class ShoppingAssignment(Base):
-    __tablename__ = "shopping_assignments"
-    __table_args__ = (UniqueConstraint("week_start", "item_key", name="uq_shopping_assignment"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    week_start: Mapped[date] = mapped_column(Date, nullable=False, index=True)
-    item_key: Mapped[str] = mapped_column(String(220), nullable=False)
-    store_id: Mapped[int | None] = mapped_column(ForeignKey("stores.id", ondelete="SET NULL"))
 
 
 class AppSetting(Base):

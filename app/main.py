@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -14,10 +14,9 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import Base, SessionLocal, engine, get_db
-from app.models import Store
+from app.migrate import migrate_schema
 from app.ntfy import NtfyError, publish
 from app.online import RecipeFetchError, import_recipe_from_url, search_online_recipes
-from app.recipe_scan import MAX_IMAGE_BYTES, RecipeScanError, extract_recipe_from_image
 from app.speech import MAX_AUDIO_BYTES, SpeechError, accept_audio_chunk, load_model, transcribe_audio
 from app.reminders import (
     create_custom,
@@ -28,7 +27,6 @@ from app.reminders import (
     update_custom,
 )
 from app.schemas import (
-    AssignStoreIn,
     CheckIn,
     CustomReminderIn,
     CustomReminderUpdate,
@@ -44,29 +42,21 @@ from app.schemas import (
     RecipeIn,
     RecipeUpdate,
     ReminderPrefsIn,
-    StoreCheckIn,
-    StoreIn,
-    StoreUpdate,
-    VisionSettingsIn,
 )
 from app.seed import seed_if_empty
 from app.service import (
     add_manual_item,
     add_manual_items,
-    assign_store,
     clear_week,
     create_recipe,
     create_spot,
-    create_store,
     delete_manual_item,
     delete_meal,
     delete_recipe,
     delete_spot,
-    delete_store,
     get_recipe,
     list_recipes,
     list_spots,
-    list_stores,
     move_meal,
     recipe_out,
     save_online_recipe,
@@ -75,9 +65,7 @@ from app.service import (
     shopping_ntfy_message,
     update_recipe,
     update_spot,
-    update_store,
     week_plan,
-    week_start_for,
     write_meal,
 )
 from app.settings_store import (
@@ -85,10 +73,7 @@ from app.settings_store import (
     ntfy_config,
     reminder_prefs,
     set_setting,
-    vision_config,
-    vision_credentials,
 )
-from app.stores import check_store_search
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -131,6 +116,7 @@ def _plain_error(exc: RequestValidationError) -> str:
 async def lifespan(_: FastAPI):
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
+    migrate_schema(engine)
     db = SessionLocal()
     try:
         seed_if_empty(db)
@@ -159,11 +145,6 @@ async def validation_error(_: Request, exc: RequestValidationError) -> JSONRespo
 
 @app.exception_handler(RecipeFetchError)
 async def recipe_fetch_error(_: Request, exc: RecipeFetchError) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
-
-
-@app.exception_handler(RecipeScanError)
-async def recipe_scan_error(_: Request, exc: RecipeScanError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
@@ -297,17 +278,6 @@ def api_import_recipe(payload: ImportUrl) -> dict:
     return import_recipe_from_url(payload.url)
 
 
-@app.post("/api/recipes/scrape-image")
-async def api_scrape_recipe_image(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-) -> dict:
-    data = await file.read(MAX_IMAGE_BYTES + 1)
-    if len(data) > MAX_IMAGE_BYTES:
-        raise RecipeScanError("That image is too large. Use a photo under 15 MB.")
-    return extract_recipe_from_image(data, file.content_type, vision_credentials(db))
-
-
 @app.get("/api/recipes/{recipe_id}")
 def api_get_recipe(recipe_id: int, db: Session = Depends(get_db)) -> dict:
     return recipe_out(get_recipe(db, recipe_id))
@@ -376,10 +346,9 @@ async def api_transcribe_speech(request: Request) -> dict:
 def api_shopping(
     start: date | None = None,
     meal_type: str = "dinner",
-    store_id: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
-    return shopping_list(db, start or date.today(), meal_type, store_id)
+    return shopping_list(db, start or date.today(), meal_type)
 
 
 @app.put("/api/shopping/check")
@@ -389,22 +358,17 @@ def api_check_item(payload: CheckIn, db: Session = Depends(get_db)) -> dict:
 
 @app.post("/api/shopping/manual")
 def api_add_manual(payload: ManualItemIn, db: Session = Depends(get_db)) -> dict:
-    return add_manual_item(db, payload.week_start or date.today(), payload.name, payload.store_id)
+    return add_manual_item(db, payload.week_start or date.today(), payload.name)
 
 
 @app.post("/api/shopping/manual-batch")
 def api_add_manual_batch(payload: ManualItemsIn, db: Session = Depends(get_db)) -> dict:
-    return add_manual_items(db, payload.week_start or date.today(), payload.names, payload.store_id)
+    return add_manual_items(db, payload.week_start or date.today(), payload.names)
 
 
 @app.delete("/api/shopping/manual/{item_id}")
-def api_delete_manual(item_id: int, db: Session = Depends(get_db)) -> dict:
-    return delete_manual_item(db, item_id)
-
-
-@app.put("/api/shopping/assign")
-def api_assign_store(payload: AssignStoreIn, db: Session = Depends(get_db)) -> dict:
-    return assign_store(db, payload.week_start, payload.item_key, payload.store_id)
+def api_delete_manual(item_id: int, start: date | None = None, db: Session = Depends(get_db)) -> dict:
+    return delete_manual_item(db, item_id, start or date.today())
 
 
 @app.post("/api/shopping/send-ntfy")
@@ -417,59 +381,6 @@ def api_send_shopping(
     message = shopping_ntfy_message(payload)
     result = send_configured(db, message, title="Shopping list", tags="shopping_cart")
     return {"ok": True, "message": message, "ntfy": result}
-
-
-@app.get("/api/stores")
-def api_stores(enabled_only: bool = False, db: Session = Depends(get_db)) -> list[dict]:
-    return list_stores(db, enabled_only=enabled_only)
-
-
-@app.post("/api/stores", status_code=201)
-def api_create_store(payload: StoreIn, db: Session = Depends(get_db)) -> dict:
-    return create_store(db, payload)
-
-
-@app.patch("/api/stores/{store_id}")
-def api_update_store(store_id: int, payload: StoreUpdate, db: Session = Depends(get_db)) -> dict:
-    return update_store(db, store_id, payload)
-
-
-@app.delete("/api/stores/{store_id}", status_code=204)
-def api_delete_store(store_id: int, db: Session = Depends(get_db)) -> Response:
-    delete_store(db, store_id)
-    return Response(status_code=204)
-
-
-@app.post("/api/stores/check")
-def api_check_store(payload: StoreCheckIn, db: Session = Depends(get_db)) -> dict:
-    store = db.get(Store, payload.store_id)
-    if store is None:
-        raise HTTPException(status_code=404, detail="That store is not saved.")
-    return check_store_search(
-        {
-            "id": store.id,
-            "name": store.name,
-            "search_url_template": store.search_url_template,
-        },
-        payload.item_name,
-    )
-
-
-@app.get("/api/admin/vision")
-def api_get_vision(db: Session = Depends(get_db)) -> dict:
-    return vision_config(db)
-
-
-@app.put("/api/admin/vision")
-def api_put_vision(payload: VisionSettingsIn, db: Session = Depends(get_db)) -> dict:
-    set_setting(db, "vision_api_base_url", payload.base_url)
-    set_setting(db, "vision_model", payload.model.strip())
-    if payload.clear_api_key:
-        set_setting(db, "vision_api_key", "")
-    elif payload.api_key:
-        set_setting(db, "vision_api_key", payload.api_key.strip())
-    db.commit()
-    return vision_config(db)
 
 
 @app.get("/api/admin/ntfy")

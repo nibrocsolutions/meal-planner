@@ -127,13 +127,11 @@ class ImportUrl(BaseModel):
 class ManualItemIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     week_start: date | None = None
-    store_id: int | None = None
 
 
 class ManualItemsIn(BaseModel):
     names: list[str] = Field(min_length=1, max_length=30)
     week_start: date | None = None
-    store_id: int | None = None
 
     @field_validator("names")
     @classmethod
@@ -155,58 +153,6 @@ class CheckIn(BaseModel):
     week_start: date
     item_key: str
     checked: bool
-
-
-class AssignStoreIn(BaseModel):
-    week_start: date
-    item_key: str
-    store_id: int | None = None
-
-
-class StoreIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    search_url_template: str = Field(min_length=8, max_length=400)
-    enabled: bool = True
-    sort_order: int | None = None
-
-    @field_validator("search_url_template")
-    @classmethod
-    def template_has_query(cls, value: str) -> str:
-        cleaned = value.strip()
-        if "{query}" not in cleaned:
-            raise ValueError("The search URL needs a {query} placeholder.")
-        if not cleaned.startswith("http://") and not cleaned.startswith("https://"):
-            raise ValueError("The search URL must start with http:// or https://.")
-        return cleaned
-
-
-class StoreUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
-    search_url_template: str | None = None
-    enabled: bool | None = None
-    sort_order: int | None = None
-
-
-class StoreCheckIn(BaseModel):
-    store_id: int
-    item_name: str = Field(min_length=1, max_length=200)
-
-
-class VisionSettingsIn(BaseModel):
-    base_url: str = Field(default="", max_length=300)
-    api_key: str | None = None
-    model: str = Field(default="", max_length=120)
-    clear_api_key: bool = False
-
-    @field_validator("base_url")
-    @classmethod
-    def base_url_http(cls, value: str) -> str:
-        cleaned = (value or "").strip().rstrip("/")
-        if not cleaned:
-            return ""
-        if not cleaned.startswith("http://") and not cleaned.startswith("https://"):
-            raise ValueError("The vision API URL must start with http:// or https://.")
-        return cleaned
 
 
 class NtfySettingsIn(BaseModel):

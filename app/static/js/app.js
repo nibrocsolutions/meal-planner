@@ -7,12 +7,8 @@ const state = {
   spots: [],
   shopping: null,
   hideChecked: localStorage.getItem("hideChecked") === "1",
-  groupByStore: localStorage.getItem("groupByStore") === "1",
-  storeFilter: "",
   reminders: null,
-  stores: [],
   ntfy: null,
-  vision: null,
   banner: "",
   bannerKind: "good",
   listening: false,
@@ -196,8 +192,7 @@ async function loadRecipes() {
 
 async function loadShopping() {
   if (!state.weekStart) state.weekStart = mondayOf(new Date());
-  const store = state.storeFilter ? `&store_id=${state.storeFilter}` : "";
-  state.shopping = await api(`/api/shopping?start=${state.weekStart}&meal_type=dinner${store}`);
+  state.shopping = await api(`/api/shopping?start=${state.weekStart}&meal_type=dinner`);
 }
 
 async function loadReminders() {
@@ -206,19 +201,6 @@ async function loadReminders() {
 
 async function loadAdmin() {
   state.ntfy = await api("/api/admin/ntfy");
-  state.vision = await api("/api/admin/vision");
-  state.stores = await api("/api/stores");
-}
-
-async function apiUpload(path, file) {
-  // iPhone Safari can drop a File body while this page is controlled by a service worker.
-  // Send an in-memory copy so the recording or photo actually reaches the Pi.
-  const bytes = await file.arrayBuffer();
-  const body = new FormData();
-  const copy = new Blob([bytes], { type: file.type || "application/octet-stream" });
-  body.append("file", copy, file.name || "upload.bin");
-  const response = await fetch(path, { method: "POST", body });
-  return readApiResponse(response);
 }
 
 function bytesToBase64(bytes) {
@@ -252,43 +234,6 @@ async function apiUploadAudio(path, blob) {
   return result;
 }
 
-function loadHtmlImage(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("That photo could not be opened. Try a JPEG or PNG."));
-    };
-    image.src = url;
-  });
-}
-
-async function prepareRecipeImage(file) {
-  const image = await loadHtmlImage(file);
-  const maxEdge = 2000;
-  let width = image.naturalWidth || image.width;
-  let height = image.naturalHeight || image.height;
-  const longest = Math.max(width, height);
-  if (longest > maxEdge) {
-    const scale = maxEdge / longest;
-    width = Math.max(1, Math.round(width * scale));
-    height = Math.max(1, Math.round(height * scale));
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d");
-  context.drawImage(image, 0, 0, width, height);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
-  if (!blob) throw new Error("Could not prepare that photo for upload.");
-  return new File([blob], "recipe.jpg", { type: "image/jpeg" });
-}
-
 function ingredientLines(ingredients) {
   return (ingredients || []).map((item) => `${item.amount || ""} ${item.name || ""}`.trim()).join("\n");
 }
@@ -318,83 +263,16 @@ function groceryRecordingName(mime) {
   return "talk.webm";
 }
 
-function normalizeStoreName(value) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/['’]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+function parseSpokenGroceryItems(transcript) {
+  return parseSpokenGroceryRequest(transcript).items;
 }
 
-function spokenStoreList(stores) {
-  const fallback = typeof state !== "undefined" ? (state.shopping?.stores || state.stores || []) : [];
-  const list = stores || fallback;
-  return list
-    .filter((store) => store && store.name)
-    .slice()
-    .sort((a, b) => normalizeStoreName(b.name).length - normalizeStoreName(a.name).length);
-}
-
-function storeSpeechNeedles(store) {
-  const base = normalizeStoreName(store?.name);
-  const aliases = {
-    costco: ["cost co", "costcos", "cost co s"],
-    "trader joes": ["trader joe", "trader joes"],
-    "harris teeter": ["harris teeters", "harris teeter s"],
-    "whole foods": ["whole food", "wholefoods"],
-  };
-  const needles = [base, store?.name, ...(aliases[base] || [])]
-    .map((value) => String(value || "").trim())
-    .filter(Boolean);
-  return [...new Set(needles)].sort((a, b) => b.length - a.length);
-}
-
-function matchSpokenStore(text, stores) {
-  const haystack = normalizeStoreName(text);
-  if (!haystack) return null;
-  for (const store of spokenStoreList(stores)) {
-    for (const needle of storeSpeechNeedles(store)) {
-      const spokenNeedle = normalizeStoreName(needle);
-      if (!spokenNeedle) continue;
-      const escaped = spokenNeedle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const withPreposition = new RegExp(`(?:^|\\s)(?:from|at|for|to)\\s+(?:the\\s+)?${escaped}(?:\\s+store)?(?:\\s|$)`);
-      const atEnd = new RegExp(`(?:^|\\s)${escaped}(?:\\s+store)?$`);
-      if (withPreposition.test(haystack) || (haystack !== spokenNeedle && atEnd.test(haystack))) return store;
-    }
-  }
-  return null;
-}
-
-function stripSpokenStorePhrase(text, store) {
-  if (!store) return text;
-  let cleaned = String(text || "").replace(/\s+(please|thanks|thank you|today)\s*$/i, "");
-  for (const needle of storeSpeechNeedles(store)) {
-    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    cleaned = cleaned
-      .replace(new RegExp(`(?:^|\\s)(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${escaped}(?:\\s+store)?`, "ig"), " ")
-      .replace(new RegExp(`(?:^|\\s)(?:the\\s+)?${escaped}(?:\\s+store)?\\s*$`, "ig"), " ");
-  }
-  const rawName = String(store.name || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (rawName) {
-    cleaned = cleaned
-      .replace(new RegExp(`(?:^|\\s)(?:as\\s+)?(?:items?\\s+)?(?:from|at|for|to)\\s+(?:the\\s+)?${rawName}(?:\\s+store)?`, "ig"), " ")
-      .replace(new RegExp(`(?:^|\\s)(?:the\\s+)?${rawName}(?:\\s+store)?\\s*$`, "ig"), " ");
-  }
-  return cleaned.replace(/\s+/g, " ").trim();
-}
-
-function parseSpokenGroceryItems(transcript, stores) {
-  return parseSpokenGroceryRequest(transcript, stores).items;
-}
-
-function parseSpokenGroceryRequest(transcript, stores) {
+function parseSpokenGroceryRequest(transcript) {
   let text = String(transcript || "").replace(/\s+/g, " ").trim();
-  if (!text) return { items: [], store: null };
+  if (!text) return { items: [] };
   text = text.replace(/^(please\s+)?(can you\s+)?(add|get|buy|grab|pick up)\s+/i, "");
   text = text.replace(/\s+to (the )?(grocery |shopping )?list\.?$/i, "");
   text = text.replace(/[.?!]+$/g, "").trim();
-  const store = matchSpokenStore(text, stores);
-  if (store) text = stripSpokenStorePhrase(text, store);
   text = text.replace(/\s+as\s+items?$/i, "").trim();
   COMPOUND_AND_ITEMS.forEach((phrase, index) => {
     const token = `__compound_${index}__`;
@@ -414,7 +292,7 @@ function parseSpokenGroceryRequest(transcript, stores) {
     seen.add(key);
     return true;
   });
-  return { items, store };
+  return { items };
 }
 
 function setSpeechStatus(message) {
@@ -426,61 +304,34 @@ function setSpeechStatus(message) {
   }
 }
 
-function shoppingStores() {
-  if (state.shopping?.stores?.length) return state.shopping.stores;
-  if (state.stores?.length) return state.stores;
-  return [];
-}
-
-async function ensureShoppingStores() {
-  if (shoppingStores().length) return shoppingStores();
-  state.stores = await api("/api/stores");
-  return state.stores || [];
-}
-
 async function addSpokenGroceryItems(transcript) {
   if (!state.shopping?.start) {
     state.shopping = await api(`/api/shopping?start=${state.weekStart || ""}&meal_type=dinner`);
   }
-  const stores = await ensureShoppingStores();
-  const parsed = parseSpokenGroceryRequest(transcript, stores);
+  const parsed = parseSpokenGroceryRequest(transcript);
   const names = parsed.items;
   if (!names.length) {
     throw new Error("I didn't catch an item name. Tap Talk to add items and try again.");
   }
-  const store = parsed.store
-    ? stores.find((row) => row.id === parsed.store.id || normalizeStoreName(row.name) === normalizeStoreName(parsed.store.name)) || parsed.store
-    : null;
-  const storeId = store?.id || null;
   const weekStart = state.shopping.start;
   try {
     state.shopping = await api("/api/shopping/manual-batch", {
       method: "POST",
-      body: JSON.stringify({ names, week_start: weekStart, store_id: storeId }),
+      body: JSON.stringify({ names, week_start: weekStart }),
     });
   } catch (error) {
     if (error.status !== 404 && error.status !== 405) throw error;
     for (const name of names) {
       state.shopping = await api("/api/shopping/manual", {
         method: "POST",
-        body: JSON.stringify({ name, week_start: weekStart, store_id: storeId }),
-      });
-    }
-  }
-  if (storeId) {
-    const wanted = new Set(names.map((name) => name.toLowerCase()));
-    const pending = (state.shopping.items || []).filter((item) => item.manual && wanted.has(String(item.name || "").toLowerCase()) && Number(item.store_id) !== Number(storeId));
-    for (const item of pending) {
-      state.shopping = await api("/api/shopping/assign", {
-        method: "PUT",
-        body: JSON.stringify({ week_start: weekStart, item_key: item.key, store_id: storeId }),
+        body: JSON.stringify({ name, week_start: weekStart }),
       });
     }
   }
   state.listening = false;
   state.speechStatus = "";
   const added = names.length === 1 ? `Added ${names[0]}` : `Added ${names.join(", ")}`;
-  showBanner(store ? `${added} to ${store.name}.` : `${added}.`);
+  showBanner(`${added}.`);
 }
 
 function updateTalkButton() {
@@ -909,57 +760,33 @@ function renderWeek() {
 
 function renderShopping() {
   const list = state.shopping;
-  const stores = (list?.stores || []).filter((store) => store.enabled);
-  const chips = [
-    `<button type="button" class="chip${state.storeFilter === "" ? " on" : ""}" data-store-filter="">All</button>`,
-    `<button type="button" class="chip${state.storeFilter === "0" ? " on" : ""}" data-store-filter="0">Unassigned</button>`,
-    ...stores.map((store) => `<button type="button" class="chip${state.storeFilter === String(store.id) ? " on" : ""}" data-store-filter="${store.id}">${escapeHtml(store.name)}</button>`),
-  ].join("");
-
-  let body = "";
   const items = (list?.items || []).filter((item) => !(state.hideChecked && item.checked));
-  if (state.groupByStore) {
-    const groups = {};
-    items.forEach((item) => {
-      const name = item.store_name || "Unassigned";
-      (groups[name] ||= []).push(item);
-    });
-    body = Object.entries(groups).map(([name, group]) => `
+  const sections = {};
+  items.forEach((item) => {
+    (sections[item.section] ||= []).push(item);
+  });
+  let body = Object.entries(sections).map(([name, group]) => `
       <section class="card">
         <h2>${escapeHtml(name)}</h2>
         ${group.map(shopItemHtml).join("")}
       </section>
     `).join("");
-  } else {
-    const sections = {};
-    items.forEach((item) => {
-      (sections[item.section] ||= []).push(item);
-    });
-    body = Object.entries(sections).map(([name, group]) => `
-      <section class="card">
-        <h2>${escapeHtml(name)}</h2>
-        ${group.map(shopItemHtml).join("")}
-      </section>
-    `).join("");
-  }
-  if (!items.length) body = `<p class="empty">Nothing on the list yet. Plan dinners or add an extra item.</p>`;
+  if (!items.length) body = `<p class="empty">Nothing on the list yet. Plan dinners or add an item.</p>`;
 
   app.innerHTML = `
-    ${header("Shopping list", "Built from this week's dinners. Check items off as you shop.")}
+    ${header("Grocery list", "One running list. Check off what you already have this week.")}
     <div class="weekbar">
       <button type="button" id="prev-week" aria-label="Previous week">‹</button>
       <h1>${list ? prettyRange(list.start, list.end) : ""}</h1>
       <button type="button" id="next-week" aria-label="Next week">›</button>
     </div>
-    <div class="chips" style="margin:12px 0">${chips}</div>
-    <div class="actions">
+    <div class="actions" style="margin-top:12px">
       <button type="button" class="secondary" id="toggle-checked">${state.hideChecked ? "Show checked" : "Hide checked"}</button>
-      <button type="button" class="secondary" id="toggle-group">${state.groupByStore ? "Group by aisle" : "Group by store"}</button>
       <button type="button" class="secondary" id="copy-list">Copy list</button>
       <button type="button" class="primary" id="send-list">Send list to phone</button>
     </div>
     <form id="manual-form" class="card stack" style="margin:12px 0">
-      <label class="field">Add an extra item
+      <label class="field">Add an item
         <input name="name" maxlength="200" placeholder="Paper towels" required>
       </label>
       <button class="secondary" type="submit">Add item</button>
@@ -971,30 +798,16 @@ function renderShopping() {
 }
 
 function shopItemHtml(item) {
-  const stores = (state.shopping?.stores || []);
-  const options = [`<option value="">Unassigned</option>`]
-    .concat(stores.map((store) => `<option value="${store.id}"${Number(item.store_id) === Number(store.id) ? " selected" : ""}>${escapeHtml(store.name)}</option>`))
-    .join("");
-  const links = (item.store_links || []).map((link) =>
-    `<a href="${escapeHtml(link.url)}" target="_blank" rel="noopener">${escapeHtml(link.name)}</a>`
-  ).join("");
   return `
     <div class="shop-item${item.checked ? " checked" : ""}">
       <label class="shop-main">
         <input type="checkbox" data-check="${escapeHtml(item.key)}" ${item.checked ? "checked" : ""}>
         <span>
           <strong class="item-name">${escapeHtml(item.amount ? `${item.amount} ${item.name}` : item.name)}</strong>
-          <div class="muted">${item.dinners?.length ? escapeHtml(item.dinners.join(", ")) : (item.manual ? "Extra item" : "")}</div>
+          <div class="muted">${item.dinners?.length ? escapeHtml(item.dinners.join(", ")) : (item.manual ? "On the running list" : "")}</div>
         </span>
       </label>
-      <label class="field">Store
-        <select data-assign="${escapeHtml(item.key)}">${options}</select>
-      </label>
-      <div class="store-links">
-        ${links}
-        ${(item.store_links || []).length ? `<button type="button" data-check-stores="${escapeHtml(item.name)}">Check stores</button>` : ""}
-        ${item.manual ? `<button type="button" class="danger" data-del-manual="${item.manual_id}">Remove</button>` : ""}
-      </div>
+      ${item.manual ? `<button type="button" class="danger" data-del-manual="${item.manual_id}">Remove</button>` : ""}
     </div>
   `;
 }
@@ -1130,23 +943,8 @@ function renderReminders() {
 
 function renderAdmin() {
   const ntfy = state.ntfy || {};
-  const stores = (state.stores || []).map((store) => `
-    <article class="card stack">
-      <label class="toggle">${escapeHtml(store.name)}
-        <input type="checkbox" data-store-enabled="${store.id}" ${store.enabled ? "checked" : ""}>
-      </label>
-      <label class="field">Search URL template
-        <input data-store-template="${store.id}" value="${escapeHtml(store.search_url_template)}">
-      </label>
-      <div class="actions">
-        <button type="button" class="secondary" data-save-store="${store.id}">Save store</button>
-        <button type="button" class="danger" data-del-store="${store.id}">Remove store</button>
-      </div>
-    </article>
-  `).join("");
-  const vision = state.vision || {};
   app.innerHTML = `
-    ${header("Admin", "ntfy phone alerts, recipe photo scanning, and the grocery stores you shop.")}
+    ${header("Admin", "ntfy phone alerts.")}
     <form id="ntfy-form" class="card stack">
       <h2>ntfy</h2>
       <label class="toggle">Enable phone reminders
@@ -1166,33 +964,6 @@ function renderAdmin() {
       </label>
       <button class="primary" type="submit">Save ntfy settings</button>
       <button class="secondary" type="button" id="test-ntfy">Send Test Notification</button>
-    </form>
-    <form id="vision-form" class="card stack" style="margin-top:12px">
-      <h2>Recipe photo scanning</h2>
-      <p class="muted">Local OCR works with no API key. Optionally add an OpenAI-compatible vision endpoint for handwritten cards or cookbook pages.</p>
-      <label class="field">Vision API base URL
-        <input name="base_url" value="${escapeHtml(vision.base_url || "")}" placeholder="https://api.openai.com/v1">
-      </label>
-      <label class="field">Vision model
-        <input name="model" value="${escapeHtml(vision.model || "")}" placeholder="gpt-4o-mini">
-      </label>
-      <label class="field">Vision API key
-        <input name="api_key" type="password" placeholder="${vision.vision_api_key_set ? "Key saved — leave blank to keep it" : "Optional API key"}">
-      </label>
-      <label class="toggle">Clear saved API key
-        <input type="checkbox" name="clear_api_key">
-      </label>
-      <button class="primary" type="submit">Save vision settings</button>
-    </form>
-    <h2 style="margin:18px 0 10px">Grocery stores</h2>
-    <div class="stack">${stores}</div>
-    <form id="store-form" class="card stack" style="margin-top:12px">
-      <h2>Add a store</h2>
-      <label class="field">Name <input name="name" required placeholder="Food Lion"></label>
-      <label class="field">Search URL with {query}
-        <input name="search_url_template" required placeholder="https://example.com/search?q={query}">
-      </label>
-      <button class="secondary" type="submit">Add store</button>
     </form>
   `;
 }
@@ -1258,28 +1029,17 @@ function bind() {
     localStorage.setItem("hideChecked", state.hideChecked ? "1" : "0");
     render();
   });
-  document.getElementById("toggle-group")?.addEventListener("click", () => {
-    state.groupByStore = !state.groupByStore;
-    localStorage.setItem("groupByStore", state.groupByStore ? "1" : "0");
-    render();
-  });
   document.getElementById("copy-list")?.addEventListener("click", async () => {
     await navigator.clipboard.writeText(state.shopping?.copy_text || "");
-    showBanner("Shopping list copied.");
+    showBanner("Grocery list copied.");
   });
   document.getElementById("send-list")?.addEventListener("click", async () => {
     try {
       await api(`/api/shopping/send-ntfy?start=${state.weekStart}&meal_type=dinner`, { method: "POST" });
-      showBanner("Shopping list sent to your phone.");
+      showBanner("Grocery list sent to your phone.");
     } catch (error) {
       showBanner(error.message, "bad");
     }
-  });
-  app.querySelectorAll("[data-store-filter]").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.storeFilter = button.dataset.storeFilter;
-      refresh();
-    });
   });
   app.querySelectorAll("[data-check]").forEach((input) => {
     input.addEventListener("change", async () => {
@@ -1292,58 +1052,6 @@ function bind() {
         }),
       });
       render();
-    });
-  });
-  app.querySelectorAll("[data-assign]").forEach((select) => {
-    select.addEventListener("change", async () => {
-      state.shopping = await api("/api/shopping/assign", {
-        method: "PUT",
-        body: JSON.stringify({
-          week_start: state.shopping.start,
-          item_key: select.dataset.assign,
-          store_id: select.value ? Number(select.value) : null,
-        }),
-      });
-      render();
-    });
-  });
-  app.querySelectorAll("[data-check-stores]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const itemName = button.dataset.checkStores;
-      const item = (state.shopping?.items || []).find((row) => row.name === itemName);
-      const links = item?.store_links || [];
-      openSheet(`
-        <h2>Check stores</h2>
-        <p class="muted">Search “${escapeHtml(item?.search_query || itemName)}”. Automated checks stay honest: if a store blocks them, use the search link.</p>
-        <div class="stack">
-          ${links.map((link) => `
-            <div class="card">
-              <strong>${escapeHtml(link.name)}</strong>
-              <div class="actions">
-                <a class="secondary" href="${escapeHtml(link.url)}" target="_blank" rel="noopener">Open search</a>
-                <button type="button" class="secondary" data-live="${link.store_id}" data-item="${escapeHtml(itemName)}">Check availability</button>
-              </div>
-              <p class="muted" data-live-result="${link.store_id}"></p>
-            </div>
-          `).join("")}
-        </div>
-        <button type="button" class="secondary" id="close-sheet">Close</button>
-      `);
-      document.getElementById("close-sheet").onclick = closeSheet;
-      overlay.querySelectorAll("[data-live]").forEach((checkButton) => {
-        checkButton.addEventListener("click", async () => {
-          const slot = overlay.querySelector(`[data-live-result="${checkButton.dataset.live}"]`);
-          try {
-            const result = await api("/api/stores/check", {
-              method: "POST",
-              body: JSON.stringify({ store_id: Number(checkButton.dataset.live), item_name: checkButton.dataset.item }),
-            });
-            slot.textContent = result.message;
-          } catch (error) {
-            slot.textContent = error.message;
-          }
-        });
-      });
     });
   });
   document.getElementById("manual-form")?.addEventListener("submit", async (event) => {
@@ -1360,7 +1068,7 @@ function bind() {
     button.addEventListener("click", async () => {
       if (!(await confirmRemove())) return;
       try {
-        state.shopping = await api(`/api/shopping/manual/${button.dataset.delManual}`, { method: "DELETE" });
+        state.shopping = await api(`/api/shopping/manual/${button.dataset.delManual}?start=${state.shopping.start}`, { method: "DELETE" });
         state.listening = false;
         groceryWantListen = false;
         groceryTranscript = "";
@@ -1516,80 +1224,10 @@ function bind() {
       showBanner(error.message, "bad");
     }
   });
-  document.getElementById("vision-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    try {
-      state.vision = await api("/api/admin/vision", {
-        method: "PUT",
-        body: JSON.stringify({
-          base_url: form.get("base_url") || "",
-          model: form.get("model") || "",
-          api_key: form.get("api_key") || null,
-          clear_api_key: form.get("clear_api_key") === "on",
-        }),
-      });
-      showBanner("Vision settings saved.");
-    } catch (error) {
-      showBanner(error.message, "bad");
-    }
-  });
   document.getElementById("test-ntfy")?.addEventListener("click", async () => {
     try {
       const result = await api("/api/admin/ntfy/test", { method: "POST" });
       showBanner(result.detail || "Test notification sent.");
-    } catch (error) {
-      showBanner(error.message, "bad");
-    }
-  });
-  app.querySelectorAll("[data-store-enabled]").forEach((input) => {
-    input.addEventListener("change", async () => {
-      await api(`/api/stores/${input.dataset.storeEnabled}`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled: input.checked }),
-      });
-    });
-  });
-  app.querySelectorAll("[data-del-store]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      if (!(await confirmRemove())) return;
-      try {
-        await api(`/api/stores/${button.dataset.delStore}`, { method: "DELETE" });
-        showBanner("Store removed.");
-        await refresh();
-      } catch (error) {
-        showBanner(error.message, "bad");
-      }
-    });
-  });
-  app.querySelectorAll("[data-save-store]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const id = button.dataset.saveStore;
-      const template = app.querySelector(`[data-store-template="${id}"]`).value;
-      try {
-        await api(`/api/stores/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ search_url_template: template }),
-        });
-        showBanner("Store saved.");
-      } catch (error) {
-        showBanner(error.message, "bad");
-      }
-    });
-  });
-  document.getElementById("store-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    try {
-      await api("/api/stores", {
-        method: "POST",
-        body: JSON.stringify({
-          name: form.get("name"),
-          search_url_template: form.get("search_url_template"),
-        }),
-      });
-      showBanner("Store added.");
-      await refresh();
     } catch (error) {
       showBanner(error.message, "bad");
     }
@@ -1759,21 +1397,6 @@ function openRecipeSheet(recipe) {
   openSheet(`
     <h2>${recipe ? "Edit recipe" : "New recipe"}</h2>
     <form id="recipe-form" class="stack">
-      ${recipe ? "" : `
-        <div class="scan-block">
-          <input class="visually-hidden" id="recipe-image" type="file" accept="image/*">
-          <button type="button" class="secondary" id="scan-recipe">Scan / Upload Recipe Image</button>
-          <div id="scan-status" class="scan-status" hidden>
-            <img id="scan-thumb" class="scan-thumb" alt="Recipe photo preview">
-            <p id="scan-message" class="muted">Reading recipe from image...</p>
-          </div>
-          <p id="scan-error" class="banner bad" hidden></p>
-          <details id="raw-text-wrap" hidden>
-            <summary>Raw extracted text</summary>
-            <pre id="raw-text" class="raw-text"></pre>
-          </details>
-        </div>
-      `}
       <label class="field">Title <input name="title" required value="${escapeHtml(recipe?.title || "")}"></label>
       <label class="field">Servings <input name="servings" value="${escapeHtml(recipe?.servings || "")}"></label>
       <label class="field">Ingredients, one per line
@@ -1787,50 +1410,6 @@ function openRecipeSheet(recipe) {
     </form>
   `);
   document.getElementById("close-sheet").onclick = closeSheet;
-  const fileInput = document.getElementById("recipe-image");
-  document.getElementById("scan-recipe")?.addEventListener("click", () => fileInput?.click());
-  fileInput?.addEventListener("change", async () => {
-    const file = fileInput.files && fileInput.files[0];
-    if (!file) return;
-    const status = document.getElementById("scan-status");
-    const message = document.getElementById("scan-message");
-    const errorBox = document.getElementById("scan-error");
-    const thumb = document.getElementById("scan-thumb");
-    const rawWrap = document.getElementById("raw-text-wrap");
-    const rawText = document.getElementById("raw-text");
-    const scanButton = document.getElementById("scan-recipe");
-    errorBox.hidden = true;
-    errorBox.textContent = "";
-    status.hidden = false;
-    message.textContent = "Reading recipe from image...";
-    scanButton.disabled = true;
-    try {
-      const prepared = await prepareRecipeImage(file);
-      thumb.src = URL.createObjectURL(prepared);
-      const result = await apiUpload("/api/recipes/scrape-image", prepared);
-      const form = document.getElementById("recipe-form");
-      if (result.title) form.title.value = result.title;
-      if (result.servings) form.servings.value = result.servings;
-      if (result.ingredients?.length) form.ingredients.value = ingredientLines(result.ingredients);
-      if (result.instructions) form.instructions.value = result.instructions;
-      const notes = [result.notes, result.prep_time && !(result.notes || "").toLowerCase().includes("prep time") ? `Prep time: ${result.prep_time}` : ""]
-        .filter(Boolean)
-        .join("\n");
-      if (notes) form.notes.value = notes;
-      if (result.raw_text) {
-        rawText.textContent = result.raw_text;
-        rawWrap.hidden = false;
-      }
-      message.textContent = result.method === "vision" ? "Recipe read with vision. Review and edit before saving." : "Recipe read from the photo. Review and edit before saving.";
-    } catch (error) {
-      errorBox.hidden = false;
-      errorBox.textContent = error.message || "No readable text was found in that image.";
-      message.textContent = "Could not read a recipe from that photo.";
-    } finally {
-      scanButton.disabled = false;
-      fileInput.value = "";
-    }
-  });
   document.getElementById("recipe-form").onsubmit = async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
