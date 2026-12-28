@@ -92,7 +92,13 @@ async function readApiResponse(response) {
   if (!response.ok) {
     const detail = typeof data.detail === "string" ? data.detail : "";
     const plain = text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
-    const failure = new Error(detail || plain || `Could not save that (${response.status}).`);
+    const blocked = /request blocked|could not be satisfied/i.test(plain);
+    const failure = new Error(
+      detail
+        || (blocked ? "The recording could not be sent to the meal planner. Try Talk to add items again." : "")
+        || plain
+        || `Could not save that (${response.status}).`,
+    );
     failure.status = response.status;
     throw failure;
   }
@@ -215,14 +221,24 @@ async function apiUpload(path, file) {
   return readApiResponse(response);
 }
 
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 async function apiUploadAudio(path, blob) {
-  const bytes = await blob.arrayBuffer();
-  const response = await fetch(path, {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  return api(path, {
     method: "POST",
-    headers: { "Content-Type": blob.type || "application/octet-stream" },
-    body: bytes,
+    body: JSON.stringify({
+      audio_base64: bytesToBase64(bytes),
+      content_type: blob.type || "application/octet-stream",
+    }),
   });
-  return readApiResponse(response);
 }
 
 function loadHtmlImage(file) {
