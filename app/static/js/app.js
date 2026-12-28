@@ -232,13 +232,24 @@ function bytesToBase64(bytes) {
 
 async function apiUploadAudio(path, blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  return api(path, {
-    method: "POST",
-    body: JSON.stringify({
-      audio_base64: bytesToBase64(bytes),
-      content_type: blob.type || "application/octet-stream",
-    }),
-  });
+  const encoded = bytesToBase64(bytes);
+  const uploadId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const size = 3000;
+  const total = Math.max(1, Math.ceil(encoded.length / size));
+  let result = { text: "" };
+  for (let index = 0; index < total; index += 1) {
+    result = await api("/api/speech/chunk", {
+      method: "POST",
+      body: JSON.stringify({
+        upload_id: uploadId,
+        index,
+        total,
+        chunk: encoded.slice(index * size, (index + 1) * size),
+        content_type: blob.type || "application/octet-stream",
+      }),
+    });
+  }
+  return result;
 }
 
 function loadHtmlImage(file) {

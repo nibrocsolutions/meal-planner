@@ -18,7 +18,7 @@ from app.models import Store
 from app.ntfy import NtfyError, publish
 from app.online import RecipeFetchError, import_recipe_from_url, search_online_recipes
 from app.recipe_scan import MAX_IMAGE_BYTES, RecipeScanError, extract_recipe_from_image
-from app.speech import MAX_AUDIO_BYTES, SpeechError, load_model, transcribe_audio
+from app.speech import MAX_AUDIO_BYTES, SpeechError, accept_audio_chunk, load_model, transcribe_audio
 from app.reminders import (
     create_custom,
     delete_custom,
@@ -322,6 +322,28 @@ def api_update_recipe(recipe_id: int, payload: RecipeUpdate, db: Session = Depen
 def api_delete_recipe(recipe_id: int, db: Session = Depends(get_db)) -> Response:
     delete_recipe(db, recipe_id)
     return Response(status_code=204)
+
+
+@app.post("/api/speech/chunk")
+async def api_speech_chunk(request: Request) -> dict:
+    payload = await request.json()
+    assembled = accept_audio_chunk(
+        str((payload or {}).get("upload_id") or ""),
+        int((payload or {}).get("index") or 0),
+        int((payload or {}).get("total") or 0),
+        str((payload or {}).get("chunk") or ""),
+        str((payload or {}).get("content_type") or "application/octet-stream"),
+    )
+    if assembled is None:
+        return {"ok": True}
+    if len(assembled) > MAX_AUDIO_BYTES:
+        raise SpeechError("That recording is too long. Try a shorter grocery phrase.")
+    text = await asyncio.to_thread(
+        transcribe_audio,
+        assembled,
+        str((payload or {}).get("content_type") or "application/octet-stream"),
+    )
+    return {"text": text}
 
 
 @app.post("/api/speech/transcribe")

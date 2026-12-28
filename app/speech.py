@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import tempfile
+import time
 from pathlib import Path
 
 MAX_AUDIO_BYTES = 5 * 1024 * 1024
@@ -21,6 +23,10 @@ ALLOWED_AUDIO_TYPES = {
 }
 
 _model = None
+_uploads: dict[str, dict] = {}
+CHUNK_TTL_SECONDS = 120
+MAX_CHUNKS = 2000
+MAX_CHUNK_CHARS = 4000
 
 
 class SpeechError(Exception):
@@ -35,6 +41,41 @@ def model_dir() -> Path:
     if configured:
         return Path(configured)
     return Path("/opt/whisper")
+
+
+def _drop_stale_uploads() -> None:
+    cutoff = time.time() - CHUNK_TTL_SECONDS
+    stale = [key for key, value in _uploads.items() if value["updated"] < cutoff]
+    for key in stale:
+        _uploads.pop(key, None)
+
+
+def accept_audio_chunk(upload_id: str, index: int, total: int, chunk: str, content_type: str | None) -> bytes | None:
+    cleaned_id = (upload_id or "").strip()
+    if not cleaned_id or len(cleaned_id) > 80:
+        raise SpeechError("That recording could not be sent. Tap Talk to add items and try again.")
+    if total < 1 or total > MAX_CHUNKS or index < 0 or index >= total:
+        raise SpeechError("That recording could not be sent. Tap Talk to add items and try again.")
+    if not chunk or len(chunk) > MAX_CHUNK_CHARS:
+        raise SpeechError("That recording could not be sent. Tap Talk to add items and try again.")
+    _drop_stale_uploads()
+    current = _uploads.get(cleaned_id)
+    if current is None:
+        current = {"total": total, "content_type": content_type or "application/octet-stream", "chunks": {}, "updated": time.time()}
+        _uploads[cleaned_id] = current
+    if current["total"] != total:
+        _uploads.pop(cleaned_id, None)
+        raise SpeechError("That recording could not be sent. Tap Talk to add items and try again.")
+    current["chunks"][index] = chunk
+    current["updated"] = time.time()
+    if len(current["chunks"]) < total:
+        return None
+    encoded = "".join(current["chunks"][part] for part in range(total))
+    _uploads.pop(cleaned_id, None)
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except Exception as exc:
+        raise SpeechError("I didn't hear anything. Tap Talk to add items and try again.") from exc
 
 
 def transcribe_audio(data: bytes, content_type: str | None = None) -> str:
