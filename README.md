@@ -154,7 +154,7 @@ pytest
 - Dinner Out nights store `plan_kind=out` and do not add grocery items.
 - Online search uses TheMealDB and needs no API key.
 - New Recipe can scan a photo. The phone downscales large pictures before upload. Local OCR needs no key; Admin can add an optional vision API.
-- Shopping List has **Talk to add items**, which uses the phone microphone and browser speech recognition. That needs HTTPS or localhost, plus microphone permission. The browser asks to allow the microphone the first time for that site, then remembers the choice. You can name a store in the same sentence, and each spoken item is assigned to that store.
+- Shopping List has **Talk to add items**, which uses the phone microphone. That needs HTTPS or localhost, plus microphone permission. The browser asks to allow the microphone the first time for that site, then remembers the choice. You can name a store in the same sentence, and each spoken item is assigned to that store. On iPhone, Meal Planner records the phrase and transcribes it on the Pi, because Safari speech recognition often hears only the first try in a tab.
 - Store checks never invent stock. A blocked or JavaScript-only store page is reported as such.
 - The image is the multi-arch `python:3.12-slim` image, so it runs on a 64-bit Raspberry Pi and on a normal PC.
 

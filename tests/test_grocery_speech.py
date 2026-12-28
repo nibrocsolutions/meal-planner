@@ -137,5 +137,8 @@ def test_shopping_list_has_talk_to_add_button():
     assert "disposeGroceryRecognition" in js
     assert "heardGroceryTranscript" in js
     assert "groceryInterim" in js
+    assert "usesRecordedGroceryTalk" in js
+    assert "MediaRecorder" in js
+    assert "/api/speech/transcribe" in js
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "Talk to add items" in readme

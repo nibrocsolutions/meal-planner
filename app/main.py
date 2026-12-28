@@ -17,6 +17,7 @@ from app.models import Store
 from app.ntfy import NtfyError, publish
 from app.online import RecipeFetchError, import_recipe_from_url, search_online_recipes
 from app.recipe_scan import MAX_IMAGE_BYTES, RecipeScanError, extract_recipe_from_image
+from app.speech import MAX_AUDIO_BYTES, SpeechError, load_model, transcribe_audio
 from app.reminders import (
     create_custom,
     delete_custom,
@@ -98,6 +99,14 @@ class FreshStaticFiles(StaticFiles):
         return response
 
 
+def _warm_speech_model() -> None:
+    try:
+        load_model()
+    except Exception:
+        # The first Talk to add request will try again and report a clear error.
+        pass
+
+
 def index_html() -> str:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     for asset in ("css/app.css", "js/app.js"):
@@ -128,6 +137,7 @@ async def lifespan(_: FastAPI):
         db.close()
     stop = asyncio.Event()
     task = asyncio.create_task(reminder_loop(stop))
+    asyncio.create_task(asyncio.to_thread(_warm_speech_model))
     yield
     stop.set()
     task.cancel()
@@ -153,6 +163,11 @@ async def recipe_fetch_error(_: Request, exc: RecipeFetchError) -> JSONResponse:
 
 @app.exception_handler(RecipeScanError)
 async def recipe_scan_error(_: Request, exc: RecipeScanError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
+@app.exception_handler(SpeechError)
+async def speech_error(_: Request, exc: SpeechError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
@@ -306,6 +321,14 @@ def api_update_recipe(recipe_id: int, payload: RecipeUpdate, db: Session = Depen
 def api_delete_recipe(recipe_id: int, db: Session = Depends(get_db)) -> Response:
     delete_recipe(db, recipe_id)
     return Response(status_code=204)
+
+
+@app.post("/api/speech/transcribe")
+async def api_transcribe_speech(file: UploadFile = File(...)) -> dict:
+    data = await file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise SpeechError("That recording is too long. Try a shorter grocery phrase.")
+    return {"text": transcribe_audio(data, file.content_type)}
 
 
 @app.get("/api/shopping")
