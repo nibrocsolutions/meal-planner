@@ -45,25 +45,20 @@ PORT=8097 docker compose up -d --build
 - Move, copy, or remove a dinner
 - Search TheMealDB from the Recipes tab or while picking a dinner
 - Paste a recipe page URL and import schema.org/Recipe JSON-LD
-- Add a custom recipe, or scan / upload a recipe photo (Photo Library or Take Photo on iPhone) to fill the New Recipe form
+- Add a custom recipe
 - Save, edit, and delete recipes in the local library
-- Build a shopping list from the week's home-cooked dinners, with duplicate ingredients combined and grouped by aisle. Dinner Out nights add nothing to the list
-- Check items off, hide checked items, add extras such as paper towels, talk to add extras, and copy the list. Say a store name to assign those extras, such as “add honey, sauce, and syrup as items from Costco.”
-- Assign a shopping item to Harris Teeter, Whole Foods, Trader Joe's, Aldi, Publix, or Costco, then filter or group by store
-- Open a one-tap store search for the cleaned ingredient name, such as `chicken breast`
-- Ask the app to check a store. If the store blocks automated checks or does not publish stock, the app says so and keeps the search link
+- Keep one running grocery list. Added items stay on the list from week to week. The week's home-cooked dinners still add their ingredients, with duplicates combined and grouped by aisle. Dinner Out nights add nothing to the list
+- Check off items you already have for the current week, hide checked items, add items such as paper towels, talk to add items, and copy the list
 - Turn on dinner, weekly, and custom phone reminders
-- Send the unchecked shopping list to your phone in one tap
+- Send the unchecked grocery list to your phone in one tap
 
-The first start seeds five starter recipes and the six grocery stores. An existing database picks up newly seeded stores such as Costco on the next start. The week itself stays blank. Anyone who can open the page can change the plan. Meal Planner is meant for a trusted home network.
+The first start seeds five starter recipes. The week itself stays blank. Anyone who can open the page can change the plan. Meal Planner is meant for a trusted home network.
 
 ## Admin
 
-Open `/admin` from the discreet Admin button. That page holds ntfy settings, optional recipe-photo vision settings, and the store list, so the daily tabs stay focused on dinners, recipes, shopping, and reminders.
+Open `/admin` from the discreet Admin button. That page holds ntfy settings, so the daily tabs stay focused on dinners, recipes, the grocery list, and reminders.
 
-On Admin you can set the ntfy server URL, topic, optional token, timezone, and on/off switch, then tap **Send Test Notification**. You can also enable stores, edit a store search URL, add another store, or remove a store.
-
-Recipe photos are read with local Tesseract OCR, so scanning works on the Raspberry Pi with no API key. For handwritten cards or multi-column cookbook pages, Admin can optionally store an OpenAI-compatible vision base URL, model, and API key. Saved keys are never shown again; Admin only reports whether a key is set. If vision is not configured or the request fails, Meal Planner falls back to OCR.
+On Admin you can set the ntfy server URL, topic, optional token, timezone, and on/off switch, then tap **Send Test Notification**.
 
 ## ntfy
 
@@ -113,19 +108,13 @@ pytest
 | GET, PATCH, DELETE | `/api/recipes/{id}` | One recipe |
 | GET | `/api/recipes/search?q=` | Online recipe search |
 | POST | `/api/recipes/import` | Import a recipe URL |
-| POST | `/api/recipes/scrape-image` | Read a recipe from an uploaded photo |
-| GET | `/api/shopping?start=&store_id=` | Shopping list, optional store filter |
-| PUT | `/api/shopping/check` | Check or uncheck an item |
-| POST | `/api/shopping/manual` | Add an extra item |
-| POST | `/api/shopping/manual-batch` | Add several extra items, optionally assigned to a store |
-| DELETE | `/api/shopping/manual/{id}` | Remove an extra item |
-| PUT | `/api/shopping/assign` | Assign an item to a store |
+| GET | `/api/shopping?start=` | Running grocery list, with this week's dinner ingredients and check-offs |
+| PUT | `/api/shopping/check` | Mark an item as already on hand for that week |
+| POST | `/api/shopping/manual` | Add an item to the running list |
+| POST | `/api/shopping/manual-batch` | Add several items to the running list |
+| DELETE | `/api/shopping/manual/{id}` | Remove an item from the running list |
 | POST | `/api/shopping/send-ntfy` | Push the unchecked list to ntfy |
-| GET, POST | `/api/stores` | Grocery stores |
-| PATCH, DELETE | `/api/stores/{id}` | Change or remove a store |
-| POST | `/api/stores/check` | Honest store availability check |
 | GET, PUT | `/api/admin/ntfy` | ntfy settings |
-| GET, PUT | `/api/admin/vision` | Optional vision API settings for recipe photos |
 | POST | `/api/admin/ntfy/test` | Send a test notification |
 | GET | `/api/reminders` | Reminder prefs and custom reminders |
 | PUT | `/api/reminders/prefs` | Dinner and weekly reminder times |
@@ -144,18 +133,14 @@ pytest
 | `NTFY_TOPIC` | empty | Default topic |
 | `NTFY_TOKEN` | empty | Default Bearer token |
 | `TZ` / `TIMEZONE` | `America/New_York` | Default timezone |
-| `VISION_API_BASE_URL` | empty | Optional OpenAI-compatible vision API, such as `https://api.openai.com/v1` |
-| `VISION_API_KEY` | empty | Optional vision API key |
-| `VISION_MODEL` | empty | Optional vision model name |
 
 ## Notes
 
 - The schema stores `meal_type` on each planned meal and defaults to `dinner`, so breakfast, lunch, and snacks can be added later.
 - Dinner Out nights store `plan_kind=out` and do not add grocery items.
 - Online search uses TheMealDB and needs no API key.
-- New Recipe can scan a photo. The phone downscales large pictures before upload. Local OCR needs no key; Admin can add an optional vision API.
-- Shopping List has **Talk to add items**, which uses the phone microphone. That needs HTTPS or localhost, plus microphone permission. The browser asks to allow the microphone the first time for that site, then remembers the choice. You can name a store in the same sentence, and each spoken item is assigned to that store. On iPhone, Meal Planner records the phrase and transcribes it on the Pi, because Safari speech recognition often hears only the first try in a tab.
-- Store checks never invent stock. A blocked or JavaScript-only store page is reported as such.
+- Grocery List has **Talk to add items**, which uses the phone microphone. That needs HTTPS or localhost, plus microphone permission. The browser asks to allow the microphone the first time for that site, then remembers the choice. On iPhone, Meal Planner records the phrase and transcribes it on the Pi, because Safari speech recognition often hears only the first try in a tab.
+- Added grocery items stay on the list after the week changes. Checking an item means you already have it for the week you are viewing.
 - The image is the multi-arch `python:3.12-slim` image, so it runs on a 64-bit Raspberry Pi and on a normal PC.
 
 ## Project layout

@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 MEAL = {
@@ -216,94 +217,111 @@ def test_shopping_list_aggregation_checkoff_and_manual(client):
     assert "Paper towels" in again["copy_text"]
 
 
-def test_stores_seed_search_links_assign_and_filter(client):
-    stores = client.get("/api/stores").json()
-    names = [store["name"] for store in stores]
-    assert names == ["Harris Teeter", "Whole Foods", "Trader Joe's", "Aldi", "Publix", "Costco"]
-    assert all("{query}" in store["search_url_template"] for store in stores)
+def test_manual_items_carry_over_and_checks_are_weekly(client):
+    start = monday()
+    next_week = (date.fromisoformat(start) + timedelta(days=7)).isoformat()
+    added = client.post("/api/shopping/manual", json={"name": "Paper towels", "week_start": start})
+    assert added.status_code == 200
+    towels = next(item for item in added.json()["items"] if item["name"] == "Paper towels")
+    checked = client.put(
+        "/api/shopping/check",
+        json={"week_start": start, "item_key": towels["key"], "checked": True},
+    )
+    assert checked.status_code == 200
+    towels = next(item for item in checked.json()["items"] if item["name"] == "Paper towels")
+    assert towels["checked"] is True
+
+    later = client.get(f"/api/shopping?start={next_week}").json()
+    carried = next(item for item in later["items"] if item["name"] == "Paper towels")
+    assert carried["manual"] is True
+    assert carried["checked"] is False
+    assert "stores" not in later
+    assert "store_id" not in carried
+
+    again = client.post("/api/shopping/manual", json={"name": "paper towels", "week_start": next_week})
+    names = [item["name"] for item in again.json()["items"] if item.get("manual")]
+    assert names.count("Paper towels") == 1
+
+    removed = client.delete(f"/api/shopping/manual/{carried['manual_id']}?start={next_week}")
+    assert removed.status_code == 200
+    assert all(item["name"] != "Paper towels" for item in removed.json()["items"])
+
+
+def test_store_and_recipe_scan_endpoints_are_gone(client):
+    assert client.get("/api/stores").status_code == 404
+    assert client.post("/api/recipes/scrape-image").status_code in {404, 405}
+    assert client.get("/api/admin/vision").status_code == 404
+    js = Path("app/static/js/app.js").read_text(encoding="utf-8")
+    assert "Scan / Upload Recipe Image" not in js
+    assert "Group by store" not in js
+    assert "/api/stores" not in js
+
+
+def test_existing_weekly_manual_items_become_one_running_list(client):
+    from sqlalchemy import text
+
+    from app.database import engine
+    from app.migrate import migrate_schema
 
     start = monday()
-    recipe = client.post(
-        "/api/recipes",
-        json={
-            "title": "Chicken dinner",
-            "ingredients": [{"name": "boneless chicken breast", "amount": "2 lbs"}],
-        },
-    ).json()
-    client.put(f"/api/week/{start}", json={"recipe_id": recipe["id"]})
-    shopping = client.get(f"/api/shopping?start={start}").json()
-    item = next(row for row in shopping["items"] if "chicken" in row["name"])
-    assert item["search_query"] == "chicken breast"
-    from app.ingredients import search_query_for
-    assert search_query_for("1 lb ground beef") == "ground beef"
-    assert search_query_for("2 lbs boneless chicken breast") == "chicken breast"
-    urls = {link["name"]: link["url"] for link in item["store_links"]}
-    assert "harristeeter.com/search?query=chicken+breast" in urls["Harris Teeter"]
-    assert "wholefoodsmarket.com/grocery/search?k=chicken+breast" in urls["Whole Foods"]
-    assert "traderjoes.com/home/search?q=chicken+breast" in urls["Trader Joe's"]
-    assert "aldi.us/store/aldi/s?k=chicken+breast" in urls["Aldi"]
-    assert "publix.com/search?searchTerm=chicken+breast" in urls["Publix"]
-    assert "costco.com/s?keyword=chicken+breast" in urls["Costco"]
-
-    aldi = next(store for store in stores if store["name"] == "Aldi")
-    assigned = client.put(
-        "/api/shopping/assign",
-        json={"week_start": start, "item_key": item["key"], "store_id": aldi["id"]},
-    )
-    assert assigned.status_code == 200
-    filtered = client.get(f"/api/shopping?start={start}&store_id={aldi['id']}").json()
-    assert filtered["items"]
-    assert all(row["store_id"] == aldi["id"] for row in filtered["items"])
-
-    toggled = client.patch(f"/api/stores/{aldi['id']}", json={"enabled": False})
-    assert toggled.json()["enabled"] is False
-    shopping = client.get(f"/api/shopping?start={start}").json()
-    item = next(row for row in shopping["items"] if "chicken" in row["name"])
-    assert all(link["name"] != "Aldi" for link in item["store_links"])
-
-    created = client.post(
-        "/api/stores",
-        json={
-            "name": "Food Lion",
-            "search_url_template": "https://www.foodlion.com/search?q={query}",
-        },
-    )
-    assert created.status_code == 201
-
-
-def test_existing_database_gains_costco_without_restoring_removed_stores(client):
-    from app.database import SessionLocal
-    from app.models import Store
-    from app.seed import seed_if_empty
-    from sqlalchemy import select
-
-    stores = client.get("/api/stores").json()
-    costco = next(store for store in stores if store["name"] == "Costco")
-    deleted = client.delete(f"/api/stores/{costco['id']}")
-    assert deleted.status_code == 204
-
-    db = SessionLocal()
-    try:
-        seed_if_empty(db)
-        names = [store.name for store in db.scalars(select(Store).order_by(Store.sort_order)).all()]
-    finally:
-        db.close()
-    assert "Costco" not in names
-
-    db = SessionLocal()
-    try:
-        costco_row = db.scalar(select(Store).where(Store.slug == "publix"))
-        assert costco_row is not None
-        # Simulate an older database that never received Costco or the seed marker.
-        from app.settings_store import set_setting
-
-        set_setting(db, "seeded_store_slugs", "harris-teeter,whole-foods,trader-joes,aldi,publix")
-        db.commit()
-        seed_if_empty(db)
-        names = [store.name for store in db.scalars(select(Store).order_by(Store.sort_order)).all()]
-    finally:
-        db.close()
-    assert names[-1] == "Costco"
+    next_week = (date.fromisoformat(start) + timedelta(days=7)).isoformat()
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE IF EXISTS shopping_manual_items"))
+        connection.execute(
+            text(
+                """
+                CREATE TABLE shopping_manual_items (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    week_start DATE NOT NULL,
+                    name VARCHAR(200) NOT NULL,
+                    checked BOOLEAN NOT NULL,
+                    created_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO shopping_manual_items (id, week_start, name, checked, created_at) "
+                "VALUES (1, :start, 'Honey', 1, '2026-01-01 00:00:00'), "
+                "(2, :next_week, 'honey', 0, '2026-01-08 00:00:00'), "
+                "(3, :start, 'Paper towels', 0, '2026-01-01 00:00:00')"
+            ),
+            {"start": start, "next_week": next_week},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO shopping_checks (week_start, item_key, checked) "
+                "VALUES (:start, 'manual:1', 1), (:next_week, 'manual:2', 1)"
+            ),
+            {"start": start, "next_week": next_week},
+        )
+        connection.execute(
+            text(
+                """
+                CREATE TABLE stores (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    slug VARCHAR(80) NOT NULL,
+                    name VARCHAR(120) NOT NULL,
+                    enabled BOOLEAN NOT NULL,
+                    search_url_template VARCHAR(400) NOT NULL,
+                    sort_order INTEGER NOT NULL
+                )
+                """
+            )
+        )
+    migrate_schema(engine)
+    this_week = client.get(f"/api/shopping?start={start}").json()
+    manuals = [item for item in this_week["items"] if item.get("manual")]
+    assert sorted(item["name"] for item in manuals) == ["Honey", "Paper towels"]
+    honey = next(item for item in manuals if item["name"] == "Honey")
+    assert honey["checked"] is True
+    later = client.get(f"/api/shopping?start={next_week}").json()
+    honey_later = next(item for item in later["items"] if item["name"] == "Honey")
+    assert honey_later["checked"] is True
+    with engine.begin() as connection:
+        tables = {row[0] for row in connection.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))}
+    assert "stores" not in tables
 
 
 def test_dinner_out_spots_and_night_add_no_shopping_items(client):
@@ -382,21 +400,3 @@ def test_dinner_out_reminder_text(client):
     finally:
         db.close()
     assert message == "Tonight: Dinner Out — Chipotle (Takeout)"
-
-
-def test_store_check_is_honest_when_blocked(client):
-    stores = client.get("/api/stores").json()
-    store_id = stores[0]["id"]
-
-    class FakeResponse:
-        status_code = 403
-        text = "Access Denied"
-
-    with patch("app.stores.httpx.get", return_value=FakeResponse()):
-        result = client.post("/api/stores/check", json={"store_id": store_id, "item_name": "2 lbs chicken breast"})
-    assert result.status_code == 200
-    body = result.json()
-    assert body["available"] is None
-    assert body["status"] == "blocked"
-    assert "search" in body["message"].lower()
-    assert body["query"] == "chicken breast"

@@ -20,9 +20,6 @@ DEFAULTS = {
     "weekly_reminder_time": lambda: "09:00",
     "dinner_reminder_last_sent": lambda: "",
     "weekly_reminder_last_sent": lambda: "",
-    "vision_api_base_url": lambda: settings.vision_api_base_url or "",
-    "vision_api_key": lambda: settings.vision_api_key or "",
-    "vision_model": lambda: settings.vision_model or "",
 }
 
 
@@ -50,26 +47,6 @@ def ntfy_config(db: Session) -> dict:
         "token_set": bool(token),
         "timezone": get_setting(db, "timezone") or "America/New_York",
         "enabled": get_setting(db, "ntfy_enabled") == "1",
-    }
-
-
-def vision_config(db: Session) -> dict:
-    key = get_setting(db, "vision_api_key")
-    base_url = get_setting(db, "vision_api_base_url")
-    model = get_setting(db, "vision_model")
-    return {
-        "base_url": base_url,
-        "model": model,
-        "vision_api_key_set": bool(key),
-        "configured": bool(base_url and key),
-    }
-
-
-def vision_credentials(db: Session) -> dict[str, str]:
-    return {
-        "base_url": get_setting(db, "vision_api_base_url"),
-        "api_key": get_setting(db, "vision_api_key"),
-        "model": get_setting(db, "vision_model"),
     }
 
 

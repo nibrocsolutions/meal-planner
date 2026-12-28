@@ -12,12 +12,9 @@ from app.models import (
     MealPlan,
     Recipe,
     RecipeIngredient,
-    ShoppingAssignment,
     ShoppingCheck,
     ShoppingManualItem,
-    Store,
 )
-from app.stores import store_links
 
 MEAL_TYPES = {"breakfast", "lunch", "dinner", "snack"}
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -273,86 +270,12 @@ def clear_week(db: Session, start: date, meal_type: str = "dinner") -> dict:
     return week_plan(db, monday, meal_type)
 
 
-def store_out(store: Store) -> dict:
-    return {
-        "id": store.id,
-        "slug": store.slug,
-        "name": store.name,
-        "enabled": store.enabled,
-        "search_url_template": store.search_url_template,
-        "sort_order": store.sort_order,
-    }
-
-
-def list_stores(db: Session, enabled_only: bool = False) -> list[dict]:
-    stmt = select(Store).order_by(Store.sort_order, Store.name)
-    if enabled_only:
-        stmt = stmt.where(Store.enabled.is_(True))
-    return [store_out(store) for store in db.scalars(stmt).all()]
-
-
-def _slugify(name: str) -> str:
-    slug = "".join(ch.lower() if ch.isalnum() else "-" for ch in name).strip("-")
-    return slug or "store"
-
-
-def create_store(db: Session, payload) -> dict:
-    slug = _slugify(payload.name)
-    if db.scalar(select(Store).where(Store.slug == slug)):
-        raise HTTPException(status_code=409, detail="A store with that name is already saved.")
-    sort_order = payload.sort_order
-    if sort_order is None:
-        current = db.scalars(select(Store.sort_order)).all()
-        sort_order = (max(current) + 1) if current else 1
-    store = Store(
-        slug=slug,
-        name=payload.name.strip(),
-        enabled=payload.enabled,
-        search_url_template=payload.search_url_template,
-        sort_order=sort_order,
-    )
-    db.add(store)
-    db.commit()
-    db.refresh(store)
-    return store_out(store)
-
-
-def update_store(db: Session, store_id: int, payload) -> dict:
-    store = db.get(Store, store_id)
-    if store is None:
-        raise HTTPException(status_code=404, detail="That store is not saved.")
-    data = payload.model_dump(exclude_unset=True)
-    if "search_url_template" in data and data["search_url_template"]:
-        template = data["search_url_template"].strip()
-        if "{query}" not in template:
-            raise HTTPException(status_code=422, detail="The search URL needs a {query} placeholder.")
-        data["search_url_template"] = template
-    for key, value in data.items():
-        setattr(store, key, value)
-    db.commit()
-    db.refresh(store)
-    return store_out(store)
-
-
-def delete_store(db: Session, store_id: int) -> None:
-    store = db.get(Store, store_id)
-    if store is None:
-        raise HTTPException(status_code=404, detail="That store is not saved.")
-    db.delete(store)
-    db.commit()
-
-
 def _checked_map(db: Session, week_start: date) -> dict[str, bool]:
     rows = db.scalars(select(ShoppingCheck).where(ShoppingCheck.week_start == week_start)).all()
     return {row.item_key: row.checked for row in rows}
 
 
-def _assignment_map(db: Session, week_start: date) -> dict[str, int | None]:
-    rows = db.scalars(select(ShoppingAssignment).where(ShoppingAssignment.week_start == week_start)).all()
-    return {row.item_key: row.store_id for row in rows}
-
-
-def shopping_list(db: Session, start: date, meal_type: str = "dinner", store_id: int | None = None) -> dict:
+def shopping_list(db: Session, start: date, meal_type: str = "dinner") -> dict:
     meal_type = parse_meal_type(meal_type)
     monday = week_start_for(start)
     sunday = monday + timedelta(days=6)
@@ -384,11 +307,7 @@ def shopping_list(db: Session, start: date, meal_type: str = "dinner", store_id:
         else:
             rows.append({"name": meal.title, "amount": "", "dinner": meal.title})
     items = aggregate_ingredients(rows)
-    manuals = db.scalars(
-        select(ShoppingManualItem)
-        .where(ShoppingManualItem.week_start == monday)
-        .order_by(ShoppingManualItem.id)
-    ).all()
+    manuals = db.scalars(select(ShoppingManualItem).order_by(ShoppingManualItem.id)).all()
     for manual in manuals:
         items.append(
             {
@@ -403,36 +322,22 @@ def shopping_list(db: Session, start: date, meal_type: str = "dinner", store_id:
             }
         )
     checks = _checked_map(db, monday)
-    assignments = _assignment_map(db, monday)
-    stores = list_stores(db)
-    stores_by_id = {store["id"]: store for store in stores}
-    enabled_stores = [store for store in stores if store["enabled"]]
     for item in items:
         item["checked"] = bool(checks.get(item["key"]))
-        assigned = assignments.get(item["key"])
-        item["store_id"] = assigned
-        item["store_name"] = stores_by_id[assigned]["name"] if assigned in stores_by_id else None
-        item["store_links"] = store_links(enabled_stores, item["name"])
-    if store_id is not None:
-        if store_id == 0:
-            items = [item for item in items if not item["store_id"]]
-        else:
-            items = [item for item in items if item["store_id"] == store_id]
     unchecked = sum(1 for item in items if not item["checked"])
     return {
         "start": monday.isoformat(),
         "end": sunday.isoformat(),
         "meal_type": meal_type,
         "dinners": dinners,
-        "stores": stores,
         "items": items,
         "sections": group_by_section(items),
         "unchecked_count": unchecked,
-        "copy_text": shopping_copy_text(items, stores_by_id),
+        "copy_text": shopping_copy_text(items),
     }
 
 
-def shopping_copy_text(items: list[dict], stores_by_id: dict[int, dict] | None = None) -> str:
+def shopping_copy_text(items: list[dict]) -> str:
     lines: list[str] = []
     current = None
     for section in group_by_section(items):
@@ -443,9 +348,8 @@ def shopping_copy_text(items: list[dict], stores_by_id: dict[int, dict] | None =
         for item in section["items"]:
             mark = "[x]" if item.get("checked") else "[ ]"
             amount = f"{item['amount']} " if item.get("amount") else ""
-            store = f" ({item['store_name']})" if item.get("store_name") else ""
             dinners = f" — {', '.join(item['dinners'])}" if item.get("dinners") else ""
-            lines.append(f"{mark} {amount}{item['name']}{store}{dinners}")
+            lines.append(f"{mark} {amount}{item['name']}{dinners}")
     return "\n".join(lines).strip()
 
 
@@ -455,8 +359,7 @@ def set_check(db: Session, week_start: date, item_key: str, checked: bool) -> di
         manual_id = int(item_key.split(":", 1)[1])
         manual = db.get(ShoppingManualItem, manual_id)
         if manual is None:
-            raise HTTPException(status_code=404, detail="That extra item is not on the list.")
-        manual.checked = checked
+            raise HTTPException(status_code=404, detail="That item is not on the list.")
     row = db.scalar(
         select(ShoppingCheck).where(ShoppingCheck.week_start == monday, ShoppingCheck.item_key == item_key)
     )
@@ -469,90 +372,47 @@ def set_check(db: Session, week_start: date, item_key: str, checked: bool) -> di
     return shopping_list(db, monday)
 
 
-def add_manual_item(db: Session, start: date, name: str, store_id: int | None = None) -> dict:
-    return add_manual_items(db, start, [name], store_id)
+def add_manual_item(db: Session, start: date, name: str) -> dict:
+    return add_manual_items(db, start, [name])
 
 
-def _clear_manual_item_state(db: Session, week_start: date, item_key: str) -> None:
-    for row in db.scalars(
-        select(ShoppingAssignment).where(
-            ShoppingAssignment.week_start == week_start,
-            ShoppingAssignment.item_key == item_key,
-        )
-    ).all():
-        db.delete(row)
-    for row in db.scalars(
-        select(ShoppingCheck).where(
-            ShoppingCheck.week_start == week_start,
-            ShoppingCheck.item_key == item_key,
-        )
-    ).all():
+def _clear_manual_checks(db: Session, item_key: str) -> None:
+    for row in db.scalars(select(ShoppingCheck).where(ShoppingCheck.item_key == item_key)).all():
         db.delete(row)
 
 
-def _assign_manual_store(db: Session, week_start: date, item_key: str, store_id: int) -> None:
-    row = db.scalar(
-        select(ShoppingAssignment).where(
-            ShoppingAssignment.week_start == week_start,
-            ShoppingAssignment.item_key == item_key,
-        )
-    )
-    if row is None:
-        db.add(ShoppingAssignment(week_start=week_start, item_key=item_key, store_id=store_id))
-    else:
-        row.store_id = store_id
+def _existing_manual_names(db: Session) -> set[str]:
+    return {item.name.strip().lower() for item in db.scalars(select(ShoppingManualItem)).all()}
 
 
-def add_manual_items(db: Session, start: date, names: list[str], store_id: int | None = None) -> dict:
+def add_manual_items(db: Session, start: date, names: list[str]) -> dict:
     monday = week_start_for(start)
-    if store_id is not None and db.get(Store, store_id) is None:
-        raise HTTPException(status_code=404, detail="That store is not saved.")
+    existing = _existing_manual_names(db)
     for name in names:
         cleaned = name.strip()
         if not cleaned:
             continue
-        item = ShoppingManualItem(week_start=monday, name=cleaned)
+        key = cleaned.lower()
+        if key in existing:
+            continue
+        item = ShoppingManualItem(name=cleaned)
         db.add(item)
         db.flush()
-        item_key = f"manual:{item.id}"
-        # SQLite can reuse a deleted item id, so clear any leftover check/assignment first.
-        _clear_manual_item_state(db, monday, item_key)
-        if store_id is not None:
-            _assign_manual_store(db, monday, item_key, store_id)
+        # SQLite can reuse a deleted item id, so clear any leftover weekly checks first.
+        _clear_manual_checks(db, f"manual:{item.id}")
+        existing.add(key)
     db.commit()
     return shopping_list(db, monday)
 
 
-def delete_manual_item(db: Session, item_id: int) -> dict:
+def delete_manual_item(db: Session, item_id: int, start: date) -> dict:
     item = db.get(ShoppingManualItem, item_id)
     if item is None:
-        raise HTTPException(status_code=404, detail="That extra item is not on the list.")
-    week = item.week_start
-    _clear_manual_item_state(db, week, f"manual:{item.id}")
+        raise HTTPException(status_code=404, detail="That item is not on the list.")
+    _clear_manual_checks(db, f"manual:{item.id}")
     db.delete(item)
     db.commit()
-    return shopping_list(db, week)
-
-
-def assign_store(db: Session, week_start: date, item_key: str, store_id: int | None) -> dict:
-    monday = week_start_for(week_start)
-    if store_id is not None and db.get(Store, store_id) is None:
-        raise HTTPException(status_code=404, detail="That store is not saved.")
-    row = db.scalar(
-        select(ShoppingAssignment).where(
-            ShoppingAssignment.week_start == monday,
-            ShoppingAssignment.item_key == item_key,
-        )
-    )
-    if store_id is None:
-        if row is not None:
-            db.delete(row)
-    elif row is None:
-        db.add(ShoppingAssignment(week_start=monday, item_key=item_key, store_id=store_id))
-    else:
-        row.store_id = store_id
-    db.commit()
-    return shopping_list(db, monday)
+    return shopping_list(db, start)
 
 
 def spot_out(spot: DinnerOutSpot) -> dict:
@@ -611,24 +471,9 @@ def delete_spot(db: Session, spot_id: int) -> None:
 def shopping_ntfy_message(payload: dict) -> str:
     unchecked = [item for item in payload["items"] if not item.get("checked")]
     if not unchecked:
-        return "The shopping list is clear. Nothing left to buy."
-    grouped: dict[str, list[dict]] = {}
-    unassigned: list[dict] = []
+        return "The grocery list is clear. Nothing left to buy."
+    lines = [f"Grocery list for week of {payload['start']}", ""]
     for item in unchecked:
-        if item.get("store_name"):
-            grouped.setdefault(item["store_name"], []).append(item)
-        else:
-            unassigned.append(item)
-    lines = [f"Shopping list for week of {payload['start']}", ""]
-    for store_name, items in grouped.items():
-        lines.append(store_name)
-        for item in items:
-            amount = f"{item['amount']} " if item.get("amount") else ""
-            lines.append(f"- {amount}{item['name']}")
-        lines.append("")
-    if unassigned:
-        lines.append("Unassigned")
-        for item in unassigned:
-            amount = f"{item['amount']} " if item.get("amount") else ""
-            lines.append(f"- {amount}{item['name']}")
+        amount = f"{item['amount']} " if item.get("amount") else ""
+        lines.append(f"- {amount}{item['name']}")
     return "\n".join(lines).strip()

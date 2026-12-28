@@ -132,7 +132,7 @@ def _whisper_text(path: Path) -> str:
             language="en",
             beam_size=1,
             vad_filter=True,
-            initial_prompt="Grocery list items and store names such as Costco.",
+            initial_prompt="Grocery list items such as milk, eggs, and paper towels.",
         )
         return " ".join(segment.text.strip() for segment in segments).strip(" .")
     except Exception as exc:

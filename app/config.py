@@ -16,9 +16,6 @@ class Settings(BaseSettings):
     ntfy_topic: str = ""
     ntfy_token: str = ""
     timezone: str = "America/New_York"
-    vision_api_base_url: str = ""
-    vision_api_key: str = ""
-    vision_model: str = ""
 
     @property
     def resolved_database_url(self) -> str:
